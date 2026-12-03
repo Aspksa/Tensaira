@@ -58,36 +58,88 @@
 .detail>p:not(.import-source){max-height:36vh;overflow:auto}
 @media(max-width:480px){.pickers{grid-template-columns:1fr}.filters .demo-toggle{min-height:22px}}
 
-.cloud-model{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px;margin:12px 0 0;color:var(--muted);font-size:.84rem}
-.cloud-model select{min-width:0;text-overflow:ellipsis}
-.assistant-bubble{align-self:flex-start;border-radius:12px 12px 12px 3px;background:#172032;min-width:0}
-.assistant-bubble p{margin:4px 0 0;color:var(--ink);white-space:pre-wrap}
-.assistant-bubble small{display:block;color:#89cfc4;font-size:.7rem;overflow-wrap:anywhere}
-.cloud-trace{display:flex;align-items:center;gap:7px;min-height:31px;margin-top:8px;color:var(--muted);font:500 .69rem ui-monospace,monospace;flex-wrap:wrap}
-.cloud-node{padding:3px 6px;border:1px solid #47424c;border-radius:6px;white-space:nowrap}
-.cloud-wire{width:12px;height:1px;background:#55535d}
-#cloudState{margin-left:3px}
-.cloud-trace[data-phase=connecting] .cloud-node:first-child,
-.cloud-trace[data-phase=streaming] .cloud-node,
-.cloud-trace[data-phase=done] .cloud-node{border-color:#61bbaf;color:#7fe3d2}
-.cloud-trace[data-phase=streaming] .cloud-wire,.cloud-trace[data-phase=done] .cloud-wire{background:#61bbaf}
-.cloud-trace[data-phase=error] #cloudState{color:#f4a8a4}
-.map[data-cloud-phase=connecting] .core-aura,.map[data-cloud-phase=streaming] .core-aura,
-.map[data-cloud-phase=done] .core-aura{stroke:#7fe3d2;stroke-width:2}
-.map[data-cloud-phase=streaming] .core-aura{animation-duration:1s}
-.map[data-cloud-phase=error] .core-aura{stroke:#ed9b96}
-@media(min-width:821px) and (max-width:1100px){#chat{flex-wrap:wrap}}
-@media(max-width:375px){#chat{flex-wrap:wrap}}
-
+/* A single settings surface, with a styled and keyboard-accessible catalog. */
 .top-actions{display:flex;align-items:center;gap:12px}
-#openCloudSettings{font-size:.82rem;white-space:nowrap}
-#cloudSettings{width:min(500px,calc(100% - 24px))}
-.settings-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
-.settings-head h2{font-size:clamp(1.35rem,5vw,2rem);margin:0}
-.settings-head button{font-size:1.15rem;line-height:1;padding:5px 9px}
-#cloudSettings form{margin-top:14px;border-top:1px solid var(--line);padding-top:12px;gap:8px}
-#cloudSettings form label{display:block}
-.settings-state,.settings-note,#settingsResult{font-size:.86rem}
-.settings-note{margin-top:12px}
-#settingsResult{color:var(--gold);min-height:1.55em}
-@media(max-width:405px){.top-actions{gap:5px}.top .status{font-size:0}.top .status i{margin:0 4px 0 0}}
+#openCloudSettings{font-size:.82rem;white-space:nowrap;border-color:#554433;background:#1a171c;color:#f0d0a1}
+#cloudSettings{width:min(560px,calc(100% - 24px));max-height:calc(100dvh - 26px);padding:19px;border:1px solid #5f4b39;border-radius:20px;background:linear-gradient(150deg,#1d1b25,#10141d 72%);box-shadow:0 24px 95px #030306c7}
+#cloudSettings::backdrop{background:#070910bd;backdrop-filter:blur(4px)}
+.settings-head{display:grid;grid-template-columns:44px minmax(0,1fr) auto;align-items:center;gap:11px;margin-bottom:15px}
+.settings-head h2{font-size:clamp(1.6rem,6vw,2.1rem);margin:2px 0 0}
+.settings-head .eyebrow{margin:0;color:#d4a972;font-size:.61rem}
+.settings-head button{align-self:start;line-height:1;font-size:1.16rem;padding:8px 10px}
+.settings-symbol,.conversation-star{display:grid;place-items:center;flex:none;color:#f1ce96;background:#241e25;border:1px solid #6b5138;font-size:1.38rem;width:44px;height:44px;border-radius:13px}
+.settings-card{background:#10141ca6;border:1px solid #34313c;border-radius:13px;padding:12px;margin:0 0 10px}
+.settings-row{display:flex;align-items:start;gap:10px;justify-content:space-between}
+.settings-row h3{margin:0;font-size:1rem}
+.settings-row p{margin:3px 0 0;font-size:.79rem}
+.key-badge{align-self:start;display:inline-flex;white-space:nowrap;padding:3px 8px;border:1px solid #4d424a;border-radius:999px;color:#cbbcc6;font-size:.7rem}
+.key-badge.is-connected{color:#92dbc1;background:#15332cb0;border-color:#315f51}
+.settings-tag{white-space:nowrap;color:#c3a882;font:650 .59rem ui-monospace,monospace;letter-spacing:.08em;margin-top:3px}
+#keyPanel{margin-top:7px}
+#keyPanel summary,.other-models summary,.chat-policy summary{cursor:pointer;color:#d4b88e;font-size:.79rem;width:fit-content}
+#keyForm{margin-top:8px;gap:8px}
+.quiet-action{border-color:transparent;background:transparent;color:#e5a5a9;font-size:.8rem}
+.model-card{gap:9px}
+.model-card .actions{margin-top:1px}
+#modelSearch{background:#0d1018;border-color:#3c3742}
+#modelList{padding:0 4px 2px 0;margin:0;border:0;min-width:0;max-height:min(28dvh,230px);overflow:auto;display:grid;gap:5px}
+#modelList[disabled]{opacity:.64}
+#cloudSettings .model-option{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:9px;border:1px solid #31323e;border-radius:9px;background:#171a24;padding:7px 9px;cursor:pointer}
+.model-option:has(input:checked){border-color:#9c794b;background:#2c242b}
+.model-option:focus-within{outline:2px solid #dcaf70;outline-offset:-2px}
+.model-option input{width:auto;margin:0;accent-color:#e6bc81}
+.model-option-label strong,.model-option-label small{display:block;overflow-wrap:anywhere}
+.model-option-label strong{font-size:.83rem;font-weight:650}
+.model-option-label small{font-size:.69rem;color:#a9a4b2;margin-top:1px}
+.model-empty,.other-models p{font-size:.8rem;margin:5px 0}
+.other-models ul{list-style:none;padding:0;margin:0;max-height:145px;overflow:auto}
+.other-models li{display:flex;justify-content:space-between;align-items:baseline;gap:7px;border-top:1px solid #33303b;padding:5px 0;font-size:.72rem;overflow-wrap:anywhere}
+.other-models li small{color:#bc9f81;text-align:right}
+#settingsResult{font-size:.82rem;color:#efc98f;min-height:1.25em;margin:2px 1px 0}
+
+/* Clean, border-light conversation; map results only take space when opened. */
+.workspace{min-width:0}
+.conversation-head{display:flex;align-items:center;gap:10px;padding-bottom:13px;border-bottom:1px solid #282531;margin:0 0 10px}
+.conversation-head h2{font-size:1.68rem;margin:0;line-height:1.1}
+.conversation-head p{margin:4px 0 0;font-size:.77rem;overflow-wrap:anywhere;color:#bfae97;line-height:1.2}
+.workspace .detail[hidden]{display:none}
+.workspace .detail{padding:7px 0 13px;border-top:0;margin:0 0 10px}
+.workspace .detail .results{max-height:165px}
+.workspace .messages{display:flex;flex:1;min-height:180px;max-height:min(53vh,585px);padding:6px 5px 16px 0;gap:15px;scrollbar-color:#58505d transparent}
+.conversation-empty{min-height:155px;display:grid;place-content:center;text-align:center;gap:5px}
+.conversation-empty span{color:#bc9869;font-size:1.34rem}
+.conversation-empty p{font-size:.88rem;margin:0}
+.workspace .bubble{border:0;max-width:92%;background:#27202b;border-radius:15px 15px 4px 15px;line-height:1.48;padding:8px 12px}
+.workspace .assistant-bubble{align-self:flex-start;border-radius:0;background:transparent;padding:2px 0 5px 11px;border-left:1px solid #5e4d3e}
+.assistant-bubble p{margin:3px 0 0;color:#f3eee6;white-space:pre-wrap}
+.assistant-bubble small{display:block;color:#dbb985;font-size:.72rem;overflow-wrap:anywhere}
+.workspace #chat{display:block;background:#15151d;border:1px solid #39333e;border-radius:14px;padding:6px;margin:6px 0 0}
+.workspace #chat:focus-within{border-color:#8f704d}
+.workspace #chat textarea{display:block;min-height:61px;border:0;background:transparent;outline:0;resize:vertical;padding:9px 10px;color:#f0ece7}
+.composer-actions{display:flex;gap:6px;justify-content:space-between;align-items:center;padding:0 2px 2px 4px}
+.composer-actions .chat-note{font-size:.68rem;color:#beb3b3;margin:0}
+.chat-policy{font-size:.8rem;margin:7px 2px 0}
+.chat-policy p{font-size:.75rem;line-height:1.45}
+.chat-policy[hidden]{display:none}
+
+/* The model lives in the existing SVG core; no second status bar. */
+.core-work{opacity:0;fill:none;stroke:#80ded1;transition:opacity .2s ease}
+.core-track{stroke-width:.7;opacity:.38}
+.core-sweep{stroke-width:2;stroke-dasharray:40 224;stroke-linecap:round;transform-box:fill-box;transform-origin:center}
+.core-ripple{transform-box:fill-box;transform-origin:center;stroke-width:1.25;opacity:0}
+.map:is([data-cloud-phase=connecting],[data-cloud-phase=streaming],[data-cloud-phase=done],[data-cloud-phase=error],[data-cloud-phase=stopped]) .core-work{opacity:1}
+.map:is([data-cloud-phase=connecting],[data-cloud-phase=streaming]) .core-sweep{animation:core-turn 1.8s linear infinite}
+.map[data-cloud-phase=streaming] .core-sweep{animation-duration:1.08s;stroke-dasharray:76 188}
+.map[data-cloud-phase=streaming] .core-ripple{animation:core-wave 1.5s ease-out infinite}
+.map[data-cloud-phase=streaming] .core-ripple-delay{animation-delay:.7s}
+.map[data-cloud-phase=done] .core-sweep{stroke:#d9bd81;stroke-dasharray:none}
+.map[data-cloud-phase=error] .core-sweep{stroke:#eda1a1}
+.map[data-cloud-phase=stopped] .core-sweep{stroke:#b0a7b5}
+.map:is([data-cloud-phase=connecting],[data-cloud-phase=streaming]) .core-label{fill:#9ee8df}
+@keyframes core-turn{to{transform:rotate(360deg)}}
+@keyframes core-wave{0%{opacity:.66;transform:scale(.74)}100%{opacity:0;transform:scale(1.41)}}
+@media(prefers-reduced-motion:reduce){.core-work{transition:none}.map .core-work .core-sweep,.map .core-work .core-ripple{animation:none!important}}
+@media(max-width:405px){
+ #cloudSettings{padding:13px}.settings-card{padding:9px}.settings-tag{font-size:.51rem}
+ .workspace .messages{max-height:47vh;min-height:130px}
+}

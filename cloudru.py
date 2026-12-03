@@ -7,14 +7,12 @@ import threading
 import time
 from urllib import error, request
 
+from cloudru_catalog import MODEL_KINDS
+
 BASE = "https://foundation-models.api.cloud.ru/v1"
-DEFAULT_MODELS = (
-    "deepseek-ai/DeepSeek-V4.1-Flash", "Qwen/Qwen3-Coder-Next",
-    "ai-sage/GigaChat3-10B-A1.8B", "openai/gpt-oss-120b", "MiniMaxAI/MiniMax-M3",
-)
 TOKEN_LIMIT = 1200
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}\Z")
-_CACHE = (0.0, ())
+_CACHE = (0.0, ((), ()))
 _LOCK = threading.Lock()
 _RUNTIME_KEY = None
 
@@ -45,7 +43,7 @@ def set_runtime_key(value):
     global _RUNTIME_KEY, _CACHE
     with _LOCK:
         _RUNTIME_KEY = value
-        _CACHE = (0.0, ())
+        _CACHE = (0.0, ((), ()))
 
 
 def open_cloud(path, payload=None):
@@ -70,14 +68,13 @@ def open_cloud(path, payload=None):
         raise CloudError("Не удалось подключиться к Cloud.ru.") from None
 
 
-def models():
-    # The catalog also contains embedding, OCR and other non-chat models.
-    # Limit the UI to explicitly allowed text model IDs present for this key.
+def _catalog():
+    """Fetch IDs for the configured key; never probe them with paid requests."""
     global _CACHE
-    allowed = tuple(dict.fromkeys((*DEFAULT_MODELS, *(
-        item.strip() for item in os.environ.get("TENSAIRA_CLOUD_MODELS", "").split(",")
+    override = {
+        item.strip().casefold() for item in os.environ.get("TENSAIRA_CLOUD_MODELS", "").split(",")
         if MODEL_ID.fullmatch(item.strip())
-    ))))[:32]
+    }
     with _LOCK:
         until, saved = _CACHE
         if until > time.monotonic():
@@ -90,13 +87,36 @@ def models():
                 objects = json.loads(raw)["data"]
                 if not isinstance(objects, list):
                     raise ValueError()
-                available = {x["id"].lower(): x["id"] for x in objects if isinstance(x, dict)
+                available = {x["id"] for x in objects if isinstance(x, dict)
                              and isinstance(x.get("id"), str) and MODEL_ID.fullmatch(x["id"])}
             except (OSError, KeyError, TypeError, ValueError, HTTPException):
                 raise CloudError("Не удалось прочитать список моделей Cloud.ru.") from None
-        found = tuple(available[x.lower()] for x in allowed if x.lower() in available)
-        _CACHE = (time.monotonic() + 120.0, found)
-        return found
+        chat, other = [], []
+        for model in sorted(available, key=lambda value: (value.casefold(), value)):
+            normalized = model.casefold()
+            kind = MODEL_KINDS.get(normalized, "unknown")
+            if kind == "chat" or (kind == "unknown" and normalized in override):
+                chat.append(model)
+            else:
+                other.append((model, kind))
+        result = (tuple(chat), tuple(other))
+        _CACHE = (time.monotonic() + 120.0, result)
+        return result
+
+
+def models():
+    """Return only exact upstream IDs that may receive chat requests."""
+    return _catalog()[0]
+
+
+def catalog():
+    """Rebuild the JSON-safe view from immutable cached capability data."""
+    chat, other = _catalog()
+    return {
+        "models": chat,
+        "other_models": [{"id": name, "kind": kind} for name, kind in other],
+        "total_models": len(chat) + len(other),
+    }
 
 
 def text_events(source):

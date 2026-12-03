@@ -1,16 +1,18 @@
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0a0b10"><title>Tensaira · Созвездие памяти</title></head>
-<body><header class="top"><div class="brand"><div class="mark">✦</div><div>TENSAIRA<small>СОЗВЕЗДИЕ ПАМЯТИ</small></div></div><div class="top-actions"><div class="status"><i></i> ЛОКАЛЬНЫЙ РЕЖИМ</div><button id="openCloudSettings" type="button" aria-haspopup="dialog">Настройки</button></div></header>
+<body><header class="top"><div class="brand"><div class="mark">✦</div><div>TENSAIRA<small>СОЗВЕЗДИЕ ПАМЯТИ</small></div></div><div class="top-actions"><button id="openCloudSettings" type="button" aria-haspopup="dialog">Настройки</button></div></header>
 <main><section class="atlas"><div class="eyebrow">01 / АТЛАС</div><div class="intro"><div><h1>Карта памяти</h1><p>Каждая запись — звезда. Каждая область — созвездие.</p></div><div class="atlas-actions"><button id="expandMap" type="button" aria-pressed="false">На весь экран</button><button id="importOpen" type="button">Импорт</button><button id="new" class="primary" type="button">+ Запись</button></div></div>
 <div class="filters"><label><span class="sr">Поиск по памяти</span><input id="query" type="search" placeholder="Поиск по памяти"></label><label><span class="sr">Раздел памяти</span><select id="category"></select></label><label class="demo-toggle"><input id="hideDemo" type="checkbox"> Скрыть примеры</label></div>
 <div class="map" id="mapPane"><svg id="map" viewBox="0 0 760 680" aria-label="Интерактивная круговая карта памяти"></svg><div class="zoom" aria-label="Масштаб карты"><button id="out" type="button" aria-label="Уменьшить">−</button><button id="reset" type="button" aria-label="Общий вид">◎</button><button id="in" type="button" aria-label="Приблизить">+</button></div><section id="mapDetail" class="map-detail" aria-label="Запись на карте" hidden></section><div class="maphint"><span id="counts">Загрузка…</span><span id="mode"></span></div></div>
-<div class="cloud-trace" id="cloudTrace" data-phase="offline" aria-live="polite">
-<span class="cloud-node">Cloud.ru</span><span class="cloud-wire" aria-hidden="true"></span>
-<span class="cloud-node">Ядро</span><span class="cloud-wire" aria-hidden="true"></span>
-<span class="cloud-node">Чат</span><span id="cloudState">Локальный режим</span></div>
+<span id="cloudState" class="sr" role="status">Локальный режим</span>
 <div class="legend" id="legend"></div></section>
-<aside class="workspace"><div class="eyebrow">02 / ДИАЛОГ</div><h2>Тэнсайра</h2><p class="subtitle">Хранительница двенадцати орбит</p><div class="detail" id="detail" aria-live="polite"></div><div class="cloud-model"><label for="modelSelect">Модель</label><select id="modelSelect"><option value="">Локальные заметки</option></select></div>
-<div id="messages" class="messages" aria-label="Локальная история"></div><form id="chat"><label class="sr" for="message">Текст сообщения</label><textarea id="message" rows="2" maxlength="4000" placeholder="Записать мысль…"></textarea><button id="chatSubmit" type="submit" class="primary">Сохранить</button></form><p id="chatNote" class="chat-note">История хранится в SQLite. Онлайн-модель не выбрана.</p></aside></main>
+<aside class="workspace" aria-label="Чат Тэнсайры">
+<header class="conversation-head"><span class="conversation-star" aria-hidden="true">✦</span><div><h2>Тэнсайра</h2><p id="chatMode">Локальные заметки</p></div></header>
+<div class="detail" id="detail" aria-live="polite" hidden></div>
+<div id="messages" class="messages" aria-label="История диалога"></div>
+<form id="chat"><label class="sr" for="message">Текст сообщения</label><textarea id="message" rows="2" maxlength="4000" placeholder="Напишите мысль…"></textarea>
+<div class="composer-actions"><span id="chatNote" class="chat-note">Локально</span><button id="chatSubmit" type="submit" aria-describedby="chatNote" class="primary">Сохранить</button></div></form>
+<details id="cloudPolicy" class="chat-policy" hidden><summary>Что отправляется в Cloud.ru</summary><p>Только сообщение и недавний диалог с этой моделью. Документы и локальные заметки не отправляются. Внешние модели могут обрабатывать запросы вне инфраструктуры Cloud.ru.</p></details></aside></main>
 <dialog id="dialog"><form id="entry"><h2>Новая запись</h2><label>Название<input name="title" required maxlength="100"></label><label>Раздел<select name="category" id="entryCategory"></select></label><label>Содержание<textarea name="body" required rows="5" maxlength="4000"></textarea></label><div class="actions"><button id="closeDialog" type="button">Отмена</button><button class="primary" type="submit">Добавить</button></div></form></dialog><dialog id="importDialog" aria-labelledby="importTitle"><form id="importForm">
 <h2 id="importTitle">Импорт документов</h2>
 <p>Выберите папку или отдельные TXT и Markdown. Файлы останутся на этом компьютере.</p>
@@ -23,19 +25,22 @@
 <p id="importStatus" role="status" aria-live="polite"></p>
 <div class="actions"><button id="importClose" type="button">Закрыть</button><button id="importSubmit" class="primary" type="submit" disabled>Импортировать</button></div>
 </form></dialog><dialog id="cloudSettings" aria-labelledby="cloudSettingsTitle">
-<header class="settings-head"><h2 id="cloudSettingsTitle">Настройки · Cloud.ru</h2><button id="closeCloudSettings" type="button" aria-label="Закрыть настройки">×</button></header>
-<p id="keyState" class="settings-state"></p>
+<header class="settings-head"><div class="settings-symbol" aria-hidden="true">✦</div><div><p class="eyebrow">ПОДКЛЮЧЕНИЕ</p><h2 id="cloudSettingsTitle">Cloud.ru</h2></div><button id="closeCloudSettings" type="button" aria-label="Закрыть настройки">×</button></header>
+<section class="settings-card key-card">
+<div class="settings-row"><div><h3>Ключ доступа</h3><p id="keyState" class="settings-state"></p></div><span id="keyBadge" class="key-badge">Локально</span></div>
+<details id="keyPanel"><summary id="keyPanelLabel">Добавить ключ</summary>
 <form id="keyForm" autocomplete="off">
-<label for="cloudKey">Cloud.ru Key Secret</label>
-<input id="cloudKey" type="password" maxlength="1024" placeholder="Вставьте ключ Foundation Models" required autocomplete="off" spellcheck="false">
-<div class="actions"><button id="forgetCloudKey" type="button" disabled>Удалить ключ</button><button id="saveCloudKey" type="submit" class="primary">Сохранить ключ</button></div>
-</form>
-<form id="defaultModelForm">
-<label for="defaultModelSelect">Модель по умолчанию</label>
-<select id="defaultModelSelect"><option value="">Локальные заметки</option></select>
+<label for="cloudKey" class="sr">Cloud.ru Key Secret</label>
+<input id="cloudKey" type="password" maxlength="1024" placeholder="Вставьте Key Secret" required autocomplete="off" spellcheck="false">
+<div class="actions"><button id="forgetCloudKey" type="button" class="quiet-action" disabled>Удалить ключ</button><button id="saveCloudKey" type="submit" class="primary">Сохранить ключ</button></div>
+</form></details></section>
+<form id="defaultModelForm" class="settings-card model-card">
+<div class="settings-row"><div><h3>Модель для чата</h3><p id="modelCount"></p></div><span class="settings-tag">ПО УМОЛЧАНИЮ</span></div>
+<label class="sr" for="modelSearch">Поиск модели</label><input id="modelSearch" type="search" placeholder="Найти модель…">
+<fieldset id="modelList"><legend class="sr">Модель по умолчанию</legend></fieldset>
+<details id="otherModels" class="other-models" hidden><summary id="otherModelsTitle">Другие позиции каталога</summary><p>Служебные модели и модели, для которых чат не подтверждён.</p><ul id="otherModelsList"></ul></details>
 <div class="actions"><button id="saveDefaultModel" type="submit" disabled>Сохранить модель</button></div>
 </form>
-<p class="settings-note">Здесь загружается только список моделей. Генерация начинается при явной отправке сообщения в Cloud.ru.</p>
 <p id="settingsResult" role="status" aria-live="polite"></p>
 </dialog><div class="notice" id="notice" role="status"></div>
 <script type="module" src="/src/main.ts"></script></body></html>

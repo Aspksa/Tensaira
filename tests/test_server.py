@@ -116,6 +116,8 @@ class Flow(unittest.TestCase):
             self.assertTrue(state["configured"])
             self.assertNotIn("test-key", repr(state))
             model = state["models"][0]
+            self.assertEqual(state["other_models"], [{"id": "BAAI/bge-m3", "kind": "embedding"}])
+            self.assertEqual(state["total_models"], 2)
             request(url + "/api/messages", {"body": "private local only"})
             for bad in ({"body": "Привет", "model": model},
                         {"body": "Привет", "model": "embedding/not-chat", "allow_paid": True}):

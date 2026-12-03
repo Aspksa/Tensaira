@@ -7,7 +7,8 @@ const groups = [
 type Entry = {id:number;category:string;title:string;body:string;demo:boolean;import_source?:string|null;import_path?:string|null};
 type Message = {id:number;body:string;created_at:string;role?:'user'|'assistant';model?:string|null};
 type CloudSettings = {configured:boolean;storage:'windows'|'session';key_source:'windows'|'env'|'session'|'none';key_warning?:string|null;saved_model:string};
-type Catalog = CloudSettings & {models:string[];error?:string};
+type CatalogModel = {id:string;kind:string};
+type Catalog = CloudSettings & {models:string[];other_models?:CatalogModel[];total_models?:number;error?:string};
 type CloudEvent = {type:'saved'|'done';message:Message}|{type:'delta';text:string}|{type:'error';error:string};
 type CloudPhase = 'offline'|'ready'|'connecting'|'streaming'|'done'|'error'|'stopped';
 function el<T extends HTMLElement>(id:string) {return document.getElementById(id) as T}
@@ -23,17 +24,21 @@ let camera:SVGGElement|undefined;
 const LABEL_ZOOM=1.55, MAX_ZOOM=2.35;
 const mapPane=el('mapPane'), expand=el<HTMLButtonElement>('expandMap');
 const chatForm=el<HTMLFormElement>('chat'), chatField=el<HTMLTextAreaElement>('message');
-const chatSubmit=el<HTMLButtonElement>('chatSubmit'), modelSelect=el<HTMLSelectElement>('modelSelect');
+const chatSubmit=el<HTMLButtonElement>('chatSubmit');
 const chatNote=el('chatNote');
 const settingsDialog=el<HTMLDialogElement>('cloudSettings');
 const openSettings=el<HTMLButtonElement>('openCloudSettings'), closeSettings=el<HTMLButtonElement>('closeCloudSettings');
 const keyInput=el<HTMLInputElement>('cloudKey'), keySave=el<HTMLButtonElement>('saveCloudKey');
 const keyForget=el<HTMLButtonElement>('forgetCloudKey');
-const savedModelSelect=el<HTMLSelectElement>('defaultModelSelect'), modelSave=el<HTMLButtonElement>('saveDefaultModel');
+const modelSave=el<HTMLButtonElement>('saveDefaultModel'), modelSearch=el<HTMLInputElement>('modelSearch');
+const keyPanel=el<HTMLDetailsElement>('keyPanel'), modelList=el<HTMLFieldSetElement>('modelList');
+let activeModel='', draftModel='', catalogModels:string[]=[], lastCatalog:Catalog|null=null;
 const settingsResult=el('settingsResult');
 let cloudSettings:CloudSettings|null=null, readyCatalog=false, settingsBusy=false, catalogVersion=0;
 let cloudController:AbortController|null=null, localSending=false, initialHistoryReady=false;
-let catalogStatus='Проверяю доступные модели Cloud.ru…';
+let catalogStatus='';
+let cloudPhase:CloudPhase='offline';
+const coreCaption:Record<CloudPhase,string>={offline:'ЯДРО',ready:'ЯДРО',connecting:'СВЯЗЬ',streaming:'ОТВЕТ',done:'ГОТОВО',error:'СБОЙ',stopped:'ПАУЗА'};
 const motionOff=window.matchMedia('(prefers-reduced-motion: reduce)');
 let drag:{id:number;x:number;y:number;ox:number;oy:number;scale:number}|null=null;
 function notice(message:string){el('notice').textContent=message;window.clearTimeout(noticeTimer);noticeTimer=window.setTimeout(()=>el('notice').textContent='',4700)}
@@ -247,13 +252,18 @@ function draw(){
  svgNode('circle',{r:55,fill:'#13121b',stroke:'#c89b5c'},core);
  svgNode('circle',{r:45,fill:'none',stroke:'#9a764b','stroke-dasharray':'1 5'},core);
  svgNode('path',{d:'M0 -22 Q4 -4 22 0 Q4 4 0 22 Q-4 4 -22 0 Q-4 -4 0 -22Z',fill:'#edc688'},core);
- svgNode('text',{x:0,y:37,'text-anchor':'middle',class:'core-label'},core).textContent='ЯДРО';
+ const work=svgNode('g',{class:'core-work','aria-hidden':'true','pointer-events':'none'},core);
+ svgNode('circle',{r:42,class:'core-track'},work);
+ svgNode('circle',{r:42,class:'core-sweep'},work);
+ svgNode('circle',{r:30,class:'core-ripple'},work);
+ svgNode('circle',{r:30,class:'core-ripple core-ripple-delay'},work);
+ svgNode('text',{x:0,y:37,'text-anchor':'middle',class:'core-label'},core).textContent=coreCaption[cloudPhase];
  active(core,'Ядро: общий вид',()=>{reset();svg.querySelector<SVGElement>('.core')?.focus({preventScroll:true})});
  el('counts').textContent=list.length+' / '+shownEntries().length+' записей';
  el('mode').textContent=zoom===1?'ОБЩИЙ ВИД':Math.round(zoom*100)+'%'+(zoom>=LABEL_ZOOM?' · НАЗВАНИЯ':'');
 }
 function render(){
- draw();renderMapDetail();const detail=el('detail');detail.replaceChildren();
+ draw();renderMapDetail();const detail=el('detail');detail.replaceChildren();detail.hidden=false;
  const entry=visible().find(x=>x.id===selected);
  if(entry){
   html('div',(entry.demo?'ПРИМЕР • ':'')+entry.category.toUpperCase(),detail).className='eyebrow';
@@ -266,7 +276,7 @@ function render(){
   const result=html('div','',detail);result.className='results';
   list.forEach(x=>{const b=html('button',x.title,result);b.type='button';b.onclick=()=>{selected=x.id;render()}});return;
  }
- html('h3','Откройте созвездие',detail);html('p','Выберите сектор, звезду или значок на внешней орбите. Первые записи — демонстрационные; свои можно добавить кнопкой «+ Запись».',detail);
+ detail.hidden=true;
 }
 function reset(){setFocusGroup(null);category.value='';search.value='';selected=null;render()}
 function zoomBy(amount:number){
@@ -299,11 +309,16 @@ document.addEventListener('keydown',e=>{
 });
 function renderChat(){
  const box=el('messages');box.replaceChildren();
- if(!messages.length)html('p','Сохранённые мысли появятся здесь.',box).className='empty';
+ if(!messages.length){
+  const blank=html('div','',box);blank.className='conversation-empty';
+  html('span','✦',blank).setAttribute('aria-hidden','true');
+  html('p',activeModel?'С чего начнём?':'Запишите первую мысль.',blank);
+ }
  messages.forEach(m=>{
   if(m.role==='assistant'){
    const reply=html('div','',box);reply.className='bubble assistant-bubble';
-   html('small',m.model||'Тэнсайра',reply);html('p',m.body,reply);
+   const label=html('small','Тэнсайра',reply);label.title=m.model||'';
+   html('p',m.body,reply);
   }else html('p',m.body,box).className='bubble';
  });box.scrollTop=box.scrollHeight;
 }
@@ -321,76 +336,109 @@ form.onsubmit=async e=>{
  try{const item=await api<Entry>('/api/entries',Object.fromEntries(new FormData(form)));entries.push(item);dialog.close();form.reset();search.value='';category.value=item.category;setFocusGroup(item.category);selected=item.id;render();notice('Запись сохранена в SQLite')}
  catch(err){notice((err as Error).message)}finally{button.disabled=false}
 };
-function setCloudPhase(phase:CloudPhase,message?:string){
+function setCloudPhase(phase:CloudPhase){
  const states:Record<CloudPhase,string>={
-  offline:'Локальный режим',ready:'Модель выбрана',connecting:'Запрос отправляется',
-  streaming:'Ответ поступает',done:'Ответ сохранён',error:'Ошибка Cloud.ru',stopped:'Чтение остановлено',
+  offline:'Локальный режим',ready:'Модель выбрана',connecting:'Отправляю запрос',
+  streaming:'Тэнсайра отвечает',done:'Ответ сохранён',error:'Ошибка Cloud.ru',stopped:'Чтение остановлено',
  };
- mapPane.dataset.cloudPhase=phase;el('cloudTrace').dataset.phase=phase;
- el('cloudState').textContent=message||states[phase];
+ cloudPhase=phase;mapPane.dataset.cloudPhase=phase;
+ const label=svg.querySelector('.core-label');
+ if(label)label.textContent=coreCaption[phase];
+ const status=el('cloudState');
+ if(status.textContent!==states[phase])status.textContent=states[phase];
 }
+function shortModel(model:string){return model.split('/').pop()||model}
 function updateChatControls(){
  const busy=!!cloudController||localSending;
- chatSubmit.textContent=cloudController?'Стоп':modelSelect.value?'Отправить в Cloud.ru':'Сохранить';
- chatSubmit.disabled=localSending||!initialHistoryReady;
+ chatSubmit.textContent=cloudController?'Стоп':activeModel?'Отправить':'Сохранить';
+ chatSubmit.disabled=localSending||!initialHistoryReady||settingsBusy;
  chatField.readOnly=busy;
- chatField.placeholder=modelSelect.value?'Написать Тэнсайре…':'Записать мысль…';
- modelSelect.disabled=busy||settingsBusy;openSettings.disabled=busy;
- chatNote.textContent=modelSelect.value
-  ?'Отправка запускает платную генерацию (до 1 200 выходных токенов). В Cloud.ru уходят сообщение и недавний диалог с этой моделью. Документы и локальные заметки не отправляются.'
-  :catalogStatus;
+ chatField.placeholder=activeModel?'Напишите Тэнсайре…':'Напишите мысль…';
+ openSettings.disabled=busy;
+ const mode=el('chatMode');mode.textContent=activeModel?shortModel(activeModel):'Локальные заметки';
+ mode.title=activeModel;
+ el('cloudPolicy').hidden=!activeModel;
+ chatNote.textContent=activeModel?'Cloud.ru · платный запрос · до 1 200 токенов':'Только на этом ПК';
 }
-modelSelect.onchange=()=>{
- setCloudPhase(modelSelect.value?'ready':'offline');updateChatControls();
-};
 function settingsControls(){
- const status=el('keyState');
+ const status=el('keyState'), badge=el('keyBadge');
  if(cloudSettings){
-  const persistent=cloudSettings.storage==='windows';
-  const state=cloudSettings.key_source==='windows'?'Ключ защищён профилем Windows.':
-   cloudSettings.key_source==='env'?'Ключ взят из переменной среды.':
-   cloudSettings.configured?'Ключ действует до закрытия приложения.':'Ключ не настроен.';
-  status.textContent=state+(persistent?'':' На этой системе ключ не сохраняется на диск.')+
-   (cloudSettings.key_warning?' '+cloudSettings.key_warning:'');
- }else status.textContent='Проверяю состояние Cloud.ru…';
+  const state=cloudSettings.key_source==='windows'?'Защищён профилем Windows.':
+   cloudSettings.key_source==='env'?'Подключён через переменную среды.':
+   cloudSettings.configured?'Действует до закрытия приложения.':'Подключите Cloud.ru для ответов в чате.';
+  status.textContent=state+(cloudSettings.key_warning?' '+cloudSettings.key_warning:'');
+  badge.textContent=cloudSettings.configured?'Подключён':'Не настроен';
+  badge.classList.toggle('is-connected',cloudSettings.configured);
+  el('keyPanelLabel').textContent=cloudSettings.configured?'Управлять ключом':'Добавить ключ';
+ }else status.textContent='Проверяю подключение…';
  keyInput.disabled=settingsBusy;keySave.disabled=settingsBusy;
  keyForget.disabled=settingsBusy||(!cloudSettings?.configured&&!cloudSettings?.key_warning);
- modelSave.disabled=settingsBusy||!readyCatalog;
- savedModelSelect.disabled=settingsBusy||!readyCatalog;
+ modelSave.disabled=settingsBusy||!readyCatalog||draftModel===(cloudSettings?.saved_model||'');
+ modelList.disabled=settingsBusy||!readyCatalog;
+ modelSearch.disabled=settingsBusy||!readyCatalog||!catalogModels.length;
  closeSettings.disabled=settingsBusy;
  updateChatControls();
 }
-function setOptions(select:HTMLSelectElement,models:string[],current:string){
- select.replaceChildren(new Option('Локальные заметки',''));
- models.forEach(model=>select.add(new Option(model,model)));
- select.value=models.includes(current)?current:'';
+function renderModelList(){
+ modelList.querySelectorAll('.model-option,.model-empty').forEach(x=>x.remove());
+ const query=modelSearch.value.trim().toLowerCase();
+ const found=[{id:'',name:'Локальные заметки'},...catalogModels.map(id=>({id,name:shortModel(id)}))]
+  .filter(row=>!query||(row.id+' '+row.name).toLowerCase().includes(query));
+ found.forEach(({id,name})=>{
+  const label=html('label','',modelList);label.className='model-option';
+  const radio=html('input','',label);radio.type='radio';radio.name='defaultModel';radio.value=id;
+  radio.checked=id===draftModel;
+  const words=html('span','',label);words.className='model-option-label';
+  html('strong',name,words);html('small',id||'Без запросов к Cloud.ru',words);
+ });
+ if(!found.length)html('p','Ничего не найдено.',modelList).className='model-empty';
 }
+function renderModelCatalog(){
+ const all=lastCatalog?.total_models??catalogModels.length;
+ el('modelCount').textContent=all||lastCatalog?.configured
+  ?'Для чата: '+catalogModels.length+' · В каталоге ключа: '+all
+  :'Список появится после подключения ключа.';
+ const other=lastCatalog?.other_models||[];
+ const tail=el('otherModels');tail.hidden=!other.length;
+ el('otherModelsTitle').textContent='Остальные позиции · '+other.length;
+ const list=el('otherModelsList');list.replaceChildren();
+ const labels:Record<string,string>={embedding:'Эмбеддинги',rerank:'Переранжирование',ocr:'OCR',audio:'Аудио',image:'Изображения',video:'Видео',unknown:'Чат не подтверждён'};
+ other.forEach(item=>{const row=html('li','',list);html('span',item.id,row);html('small',labels[item.kind]||'Другая категория',row)});
+ renderModelList();
+}
+modelSearch.oninput=renderModelList;
+modelList.onchange=e=>{
+ if(e.target instanceof HTMLInputElement&&e.target.name==='defaultModel'){
+  draftModel=e.target.value;settingsControls();
+ }
+};
 async function loadCloudCatalog(applyDefault:boolean){
  const version=++catalogVersion;readyCatalog=false;settingsControls();
  try{
   const state=await api<Catalog>('/api/cloud/models');
   if(version!==catalogVersion)return false;
-  const preferred=applyDefault?state.saved_model:modelSelect.value;
-  cloudSettings=state;
-  setOptions(modelSelect,state.models,preferred);
-  setOptions(savedModelSelect,state.models,state.saved_model);
-  catalogStatus=state.error||(!state.configured?'Локальные заметки. Ключ можно добавить в настройках.':
-   state.models.length?'Cloud.ru: выберите модель для диалога.':'Для этого ключа нет доступных моделей из списка Tensaira.');
-  if(!state.error&&state.saved_model&&!state.models.includes(state.saved_model)&&state.configured)
-   catalogStatus+=' Сохранённая модель недоступна.';
-  readyCatalog=true;
-  setCloudPhase(modelSelect.value?'ready':'offline');return !state.error;
+  const preferred=applyDefault?state.saved_model:activeModel;
+  cloudSettings=state;lastCatalog=state;catalogModels=state.models;
+  activeModel=catalogModels.includes(preferred)?preferred:'';
+  draftModel=catalogModels.includes(state.saved_model)?state.saved_model:'';
+  catalogStatus=state.error||'';
+  if(!state.error&&state.saved_model&&!catalogModels.includes(state.saved_model)&&state.configured)
+   catalogStatus='Ранее выбранная модель недоступна с этим ключом.';
+  readyCatalog=true;renderModelCatalog();renderChat();
+  setCloudPhase(activeModel?'ready':'offline');return !state.error;
  }catch{
   if(version!==catalogVersion)return false;
-  catalogStatus='Не удалось загрузить список моделей. Локальные заметки доступны.';
-  setOptions(modelSelect,[],'');setOptions(savedModelSelect,[],'');setCloudPhase('offline');
+  catalogStatus='Список Cloud.ru не загрузился. Локальные заметки доступны.';
+  lastCatalog=null;catalogModels=[];activeModel='';draftModel='';
+  renderModelCatalog();renderChat();setCloudPhase('offline');
   return false;
  }finally{if(version===catalogVersion)settingsControls()}
 }
 openSettings.onclick=()=>{
- keyInput.value='';settingsResult.textContent='';
- if(cloudSettings&&!readyCatalog)settingsResult.textContent=catalogStatus;
- settingsControls();settingsDialog.showModal();
+ keyInput.value='';modelSearch.value='';settingsResult.textContent=catalogStatus;
+ draftModel=catalogModels.includes(cloudSettings?.saved_model||'')?cloudSettings!.saved_model:'';
+ keyPanel.open=!cloudSettings?.configured;
+ renderModelList();settingsControls();settingsDialog.showModal();
 };
 closeSettings.onclick=()=>{if(!settingsBusy)settingsDialog.close()};
 settingsDialog.addEventListener('cancel',e=>{if(settingsBusy)e.preventDefault()});
@@ -410,24 +458,25 @@ el<HTMLFormElement>('keyForm').onsubmit=e=>{
  e.preventDefault();
  const key=keyInput.value.trim();if(!key)return;
  void saveCloudSettings({action:'save_key',key},async state=>{
-  keyInput.value='';
-  const refreshed=await loadCloudCatalog(true);
-  const saved=state.key_source==='windows'?'Ключ сохранён для текущего пользователя Windows.':'Ключ сохранён на текущий запуск.';
+  keyInput.value='';modelSearch.value='';
+  const refreshed=await loadCloudCatalog(true);keyPanel.open=!refreshed;
+  const saved=state.key_source==='windows'?'Ключ сохранён на этом ПК.':'Ключ сохранён на текущий запуск.';
   settingsResult.textContent=refreshed?saved:saved+' '+catalogStatus;
+  if(refreshed&&catalogModels.length)requestAnimationFrame(()=>modelSearch.focus());
  });
 };
 keyForget.onclick=()=>{
  if(!window.confirm('Удалить сохранённый ключ и перейти к локальным заметкам?'))return;
  void saveCloudSettings({action:'forget_key'},async()=>{
-  keyInput.value='';await loadCloudCatalog(true);
+  keyInput.value='';modelSearch.value='';await loadCloudCatalog(true);keyPanel.open=true;
   settingsResult.textContent='Ключ отключён. История чата сохранена.';
  });
 };
 el<HTMLFormElement>('defaultModelForm').onsubmit=e=>{
- e.preventDefault();
- void saveCloudSettings({action:'set_model',model:savedModelSelect.value},state=>{
-  modelSelect.value=state.saved_model;setCloudPhase(modelSelect.value?'ready':'offline');
-  settingsResult.textContent='Модель по умолчанию сохранена.';
+ e.preventDefault();if(!readyCatalog)return;
+ void saveCloudSettings({action:'set_model',model:draftModel},state=>{
+  activeModel=state.saved_model;setCloudPhase(activeModel?'ready':'offline');renderChat();
+  settingsResult.textContent='Модель сохранена.';
  });
 };
 void loadCloudCatalog(true);
@@ -457,7 +506,7 @@ async function cloudReply(body:string,model:string){
     if(!preview){
      setCloudPhase('streaming');
      const draft=html('div','',box);draft.className='bubble assistant-bubble';
-     html('small',model,draft);preview=html('p','',draft);
+     html('small','Тэнсайра',draft).title=model;preview=html('p','',draft);
     }
     preview.append(document.createTextNode(event.text));box.scrollTop=box.scrollHeight;
    }else if(event.type==='done'){
@@ -480,7 +529,7 @@ async function cloudReply(body:string,model:string){
   }else{
    setCloudPhase('error');notice((err as Error).message);
   }
-  if(preview)html('small','Неполный ответ · не сохранён',preview.parentElement!);
+  if(preview)html('small','Показ ответа прерван',preview.parentElement!);
  }finally{
   cloudController=null;updateChatControls();
  }
@@ -491,7 +540,7 @@ chatForm.onsubmit=async e=>{
  if(localSending||!initialHistoryReady)return;
  const body=chatField.value.trim();
  if(!body)return;
- if(modelSelect.value){await cloudReply(body,modelSelect.value);return}
+ if(activeModel){await cloudReply(body,activeModel);return}
  localSending=true;updateChatControls();
  try{rememberMessage(await api<Message>('/api/messages',{body}));chatField.value='';renderChat()}
  catch(err){notice((err as Error).message)}finally{localSending=false;updateChatControls()}

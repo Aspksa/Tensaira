@@ -12,7 +12,7 @@ import server
 
 def fake_open(path, payload=None):
     if path == "/models":
-        return io.BytesIO(json.dumps({"data": [{"id": cloudru.DEFAULT_MODELS[0]}]}).encode())
+        return io.BytesIO(json.dumps({"data": [{"id": "deepseek-ai/DeepSeek-V4.1-Flash"}, {"id": "BAAI/bge-m3"}]}).encode())
     if path != "/chat/completions" or not payload:
         raise AssertionError("Unexpected upstream call")
     assert payload["stream"] is True and payload["max_tokens"] == 1200

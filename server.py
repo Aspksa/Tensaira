@@ -128,12 +128,13 @@ class Handler(SimpleHTTPRequestHandler):
             return self.json(200, cloud_state())
         if path == "/api/cloud/models":
             state = cloud_state()
+            empty_catalog = {"models": [], "other_models": [], "total_models": 0}
             if not state["configured"]:
-                return self.json(200, {**state, "models": []})
+                return self.json(200, {**state, **empty_catalog})
             try:
-                return self.json(200, {**state, "models": cloudru.models()})
+                return self.json(200, {**state, **cloudru.catalog()})
             except cloudru.CloudError as exc:
-                return self.json(200, {**state, "models": [], "error": str(exc)})
+                return self.json(200, {**state, **empty_catalog, "error": str(exc)})
         if path == "/api/status":
             return self.json(200, {"app": "tensaira", "data": str(DATA)})
         if path == "/api/entries":
