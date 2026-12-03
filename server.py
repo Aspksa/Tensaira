@@ -5,8 +5,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import socket
 import sqlite3
-import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 import webbrowser
@@ -47,6 +47,14 @@ def init():
                 (group, title, "Демонстрационная запись. Она показывает, как записи этого раздела появляются на орбите.")
                 for group in GROUPS for title in (f"{group}: первая звезда", f"{group}: заметка", f"{group}: наблюдение")
             ))
+
+class LocalServer(ThreadingHTTPServer):
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            self.allow_reuse_address = False
+        return super().server_bind()
+
 
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
@@ -127,10 +135,17 @@ def clean(value, limit):
 
 def own_instance(port):
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=.35) as res:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+                f"http://127.0.0.1:{port}/api/status", timeout=.35) as res:
             return json.load(res) == {"app": "tensaira", "data": str(DATA)}
     except (OSError, ValueError):
         return False
+
+def ready(url, should_open):
+    print(url, flush=True)
+    if should_open:
+        webbrowser.open(url)
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -144,19 +159,18 @@ def main():
     init()
     for port in range(args.port, args.port + 20):
         url = f"http://127.0.0.1:{port}"
+        if own_instance(port):
+            ready(url, args.open)
+            return
         try:
-            httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+            httpd = LocalServer(("127.0.0.1", port), Handler)
         except OSError:
             if own_instance(port):
-                print(url, flush=True)
-                if args.open:
-                    webbrowser.open(url)
+                ready(url, args.open)
                 return
             continue
         with httpd:
-            print(url, flush=True)
-            if args.open:
-                webbrowser.open(url)
+            ready(url, args.open)
             try:
                 httpd.serve_forever()
             except KeyboardInterrupt:
