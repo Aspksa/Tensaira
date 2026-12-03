@@ -11,7 +11,9 @@
 <div class="legend" id="legend"></div>
 <div class="detail" id="detail" aria-live="polite" hidden></div></section>
 <aside class="workspace" aria-label="Чат Тэнсайры">
-<header class="conversation-head"><div class="conversation-kicker">ДИАЛОГ</div><h2>Тэнсайра</h2><p id="chatMode">Локальные заметки</p></header>
+<header class="conversation-head">
+<div class="chat-insignia" aria-hidden="true"><svg viewBox="0 0 48 48" width="48" height="48"><circle cx="24" cy="24" r="20" class="insignia-orbit"/><path d="M24 7c1.4 10.1 6.9 15.6 17 17-10.1 1.4-15.6 6.9-17 17-1.4-10.1-6.9-15.6-17-17 10.1-1.4 15.6-6.9 17-17Z" class="insignia-light"/><circle cx="38" cy="10" r="2" class="insignia-star"/></svg></div>
+<div class="conversation-title"><h2>Тэнсайра</h2><p id="chatMode">Локальные заметки</p></div></header>
 <div id="messages" class="messages" aria-label="История диалога" tabindex="0"></div>
 <form id="chat"><label class="sr" for="message">Текст сообщения</label><textarea id="message" rows="2" maxlength="4000" placeholder="Напишите мысль…"></textarea>
 <div class="composer-actions"><span id="chatNote" class="chat-note">Локально</span><button id="chatSubmit" type="submit" aria-describedby="chatNote" class="primary">Сохранить</button></div></form>

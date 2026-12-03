@@ -1,4 +1,5 @@
 import './style.css';
+import {paintChatProse} from './chat-prose';
 import {animateMapLayer,makeWave,type BeamRoute} from './map-motion';
 import {matchChatMemory,type MemoryHit} from './memory-match';
 import {byCategory,buckets,densityLayout,sourceBucket,type Entry,type Edge,type Unresolved,type Graph} from './atlas-data';
@@ -730,9 +731,9 @@ document.addEventListener('keydown',e=>{
 });
 function addChatParagraph(box:HTMLElement,assistant:boolean,model?:string|null){
  const message=html('article','',box);message.className='chat-entry '+(assistant?'chat-answer':'chat-user');
- const label=html('small',assistant?'Тэнсайра':'Вы',message);
+ const label=html('small',assistant?'Тэнсайра':'Вы',message);label.className='speaker-label';
  if(model)label.title=model;
- const text=html('p','',message);text.className='message-text';
+ const text=html(assistant?'div':'p','',message);text.className='message-text'+(assistant?' chat-prose':'');
  return {message,text};
 }
 function showChatMatches(m:Message,parent:HTMLElement){
@@ -757,10 +758,17 @@ function renderChat(){
  const oldTop=box.scrollTop,follow=!box.childElementCount||box.scrollHeight-box.scrollTop-box.clientHeight<45;
  const opened=new Set(Array.from(box.querySelectorAll('article:has(details[open])')).map(row=>row.id));
  box.replaceChildren();
- if(!messages.length)html('p',activeModel?'С чего начнём?':'Запишите первую мысль.',box).className='conversation-empty';
+ if(!messages.length){
+  const empty=html('div','',box);empty.className='chat-welcome';
+  html('span','✦',empty).setAttribute('aria-hidden','true');
+  html('p',activeModel?'С чего начнём?':'Запишите первую мысль.',empty).className='welcome-title';
+  html('p',activeModel?'Можно задать вопрос или продолжить разговор.':'Здесь можно сохранить мысль и увидеть, с чем она связана на карте.',empty).className='welcome-copy';
+ }
  messages.forEach(m=>{
-  const {message,text}=addChatParagraph(box,m.role==='assistant',m.model);
-  message.id='message-'+m.id;text.textContent=m.body;
+  const assistant=m.role==='assistant';
+  const {message,text}=addChatParagraph(box,assistant,m.model);
+  message.id='message-'+m.id;
+  if(assistant)paintChatProse(m.body,text);else text.textContent=m.body;
   showChatMatches(m,message);
   if(opened.has(message.id))message.querySelector('details')?.setAttribute('open','');
  });
@@ -805,12 +813,13 @@ function shortModel(model:string){return model.split('/').pop()||model}
 function updateChatControls(){
  const busy=!!cloudController||localSending;
  chatSubmit.textContent=cloudController?'Стоп':activeModel?'Отправить':'Сохранить';
+ chatSubmit.dataset.state=cloudController?'stop':activeModel?'send':'save';
  chatSubmit.disabled=localSending||!initialHistoryReady||!memoryReady||settingsBusy;
  chatField.readOnly=busy;
  chatField.placeholder=activeModel?'Напишите Тэнсайре…':'Напишите мысль…';
  openSettings.disabled=busy;
  const mode=el('chatMode');mode.textContent=activeModel?shortModel(activeModel):'Локальные заметки';
- mode.title=activeModel;
+ mode.title=activeModel;mode.dataset.mode=activeModel?'cloud':'local';
  chatNote.textContent=activeModel?'Cloud.ru · платный запрос · до 1 200 токенов':'Только на этом ПК';
 }
 function settingsControls(){
@@ -940,7 +949,7 @@ async function cloudReply(body:string,model:string,current:ChatTrace){
  const controller=new AbortController();
  cloudController=controller;updateChatControls();setCloudPhase('connecting');
  const box=el('messages');
- let preview:HTMLParagraphElement|undefined;
+ let preview:HTMLElement|undefined;
  let completed=false;
  try{
   const response=await fetch('/api/cloud/chat',{method:'POST',signal:controller.signal,
@@ -961,7 +970,8 @@ async function cloudReply(body:string,model:string,current:ChatTrace){
    else if(event.type==='delta'){
     if(!preview){
      setCloudPhase('streaming');chatProgress(current,'replying');
-     preview=addChatParagraph(box,true,model).text;
+     const draft=addChatParagraph(box,true,model);
+     draft.message.classList.add('is-writing');preview=draft.text;
     }
     const wasFollowing=box.scrollHeight-box.scrollTop-box.clientHeight<60;
     preview.append(document.createTextNode(event.text));
@@ -986,7 +996,11 @@ async function cloudReply(body:string,model:string,current:ChatTrace){
   }else{
    setCloudPhase('error');chatProgress(current,'error',(err as Error).message);notice((err as Error).message);
   }
-  if(preview)html('small','Показ ответа прерван',preview.parentElement!);
+  if(preview?.parentElement){
+   const parent=preview.parentElement;
+   parent.classList.remove('is-writing');
+   html('small','Показ ответа прерван',parent).className='chat-interruption';
+  }
  }finally{
   cloudController=null;updateChatControls();
  }
