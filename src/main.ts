@@ -31,7 +31,7 @@ const edgesById=new Map<number,Edge[]>(),issuesById=new Map<number,Unresolved[]>
 type Delta={added:Edge[];removed:Edge[];added_count:number;removed_count:number};
 type ChatTracePhase='saving'|'saved-local'|'checking'|'waiting'|'replying'|'answered'|'stopped'|'error';
 type ChatTrace={kind:'chat';ids:number[];hits:MemoryHit[];count:number;model:string;phase:ChatTracePhase;
- available:boolean;historyCount:number|null;error?:string;received?:boolean;
+ available:boolean;resultMessageId?:number;historyCount:number|null;error?:string;received?:boolean;
  events:Partial<Record<ChatTracePhase,number>>};
 type Trace=ChatTrace|
  {kind:'change';action:'save'|'import'|'link';label:string;origin:string;ids:number[];delta:Delta;summary?:string};
@@ -240,14 +240,14 @@ function renderTrace(rows:Entry[]){
  };
  if(t.kind==='chat'){
   step('Откуда','Новое сообщение из чата Тэнсайры.');
-  step('Что',!t.available?'Локальная память недоступна.':t.count?'Ядро нашло записей: '+t.count+'. Золотом показано: '+t.ids.length+'.':'Ядро не нашло совпадений по словам. Записи не подсвечены.');
+  step('Что',!t.available?'Локальная память недоступна.':t.count?'Ядро нашло записей: '+t.count+'. Золотом показано: '+t.ids.length+'.':'Ядро не нашло совпадений в личных записях.');
   step('Куда',chatDestination(t));
   panel.lastElementChild?.lastElementChild?.setAttribute('id','traceDestination');
   for(const match of t.hits){
    const item=index.get(match.id);if(!item)continue;
    const hit=html('div','',panel);hit.className='trace-route';
    record(item,hit);
-   html('small','Совпадение: '+match.fields.join(' · '),hit);
+   showMemoryEvidence(match,hit);
   }
   html('p',chatPrivacy(t),panel).className='trace-local trace-chat-policy';
   return;
@@ -872,9 +872,15 @@ function addCopyReply(message:HTMLElement,body:string){
   }catch{notice('Не удалось скопировать. Выделите текст ответа вручную.')}
  };
 }
-function showChatMatches(m:Message,parent:HTMLElement){
+function showMemoryEvidence(match:MemoryHit,parent:HTMLElement){
+ const methods=match.kinds.map(kind=>({exact:'точно',form:'форма слова',typo:'похожее написание'}[kind]));
+ html('small',match.fields.join(' · ')+' · '+methods.join(', ')+': '+match.words.join(', '),parent);
+ if(match.excerpt)html('p',match.excerpt,parent).className='memory-excerpt';
+}
+function showChatMatches(m:Message,parent:HTMLElement,autoOpen:boolean){
  if(!m.memory_matches?.length)return;
- const list=html('details','',parent);list.className='chat-matches';
+ const list=html('details','',parent);list.className='chat-matches';list.open=autoOpen;
+ const evidence=trace?.kind==='chat'&&trace.resultMessageId===m.id?trace.hits:[];
  html('summary','Совпадения в памяти · '+m.memory_matches.length,list);
  html('p',m.role==='assistant'?'Найдено по вашему сообщению. Эти записи не передавались модели.':'Найдено в локальной памяти.',list);
  const items=html('ul','',list);
@@ -882,6 +888,8 @@ function showChatMatches(m:Message,parent:HTMLElement){
   const row=html('li','',items);
   const control=html('button',item.title,row);control.type='button';
   html('small',item.import_path?(item.import_source||'Файл')+' / '+item.import_path:item.category+' · локальная запись',row);
+  const match=evidence.find(hit=>hit.id===item.id);
+  if(match)showMemoryEvidence(match,row);
   control.onclick=()=>{
    selectRecord(item.id);
    const detail=el('detail'),heading=detail.querySelector('h3');
@@ -889,7 +897,7 @@ function showChatMatches(m:Message,parent:HTMLElement){
   };
  }
 }
-function renderChat(){
+function renderChat(expandMemoryFor?:number){
  const box=chatBox;
  const oldTop=box.scrollTop,follow=chatFollowing;
  const opened=new Set(Array.from(box.querySelectorAll('article:has(details[open])')).map(row=>row.id));
@@ -897,8 +905,8 @@ function renderChat(){
  if(!messages.length){
   const empty=html('div','',box);empty.className='chat-welcome';
   html('span','✦',empty).setAttribute('aria-hidden','true');
-  html('p',activeModel?'С чего начнём?':'Запишите первую мысль.',empty).className='welcome-title';
-  html('p',activeModel?'Можно задать вопрос или продолжить разговор.':'Здесь можно сохранить мысль и увидеть, с чем она связана на карте.',empty).className='welcome-copy';
+  html('p',activeModel?'С чего начнём?':'Спросите свою память.',empty).className='welcome-title';
+  html('p',activeModel?'Можно задать вопрос или продолжить разговор.':'Тэнсайра найдёт записи на этом ПК и покажет, где совпадение. Без облачной модели.',empty).className='welcome-copy';
  }
  messages.forEach(m=>{
   const assistant=m.role==='assistant';
@@ -906,8 +914,7 @@ function renderChat(){
   message.id='message-'+m.id;
   if(assistant){paintChatProse(m.body,text);addCopyReply(message,m.body);}
   else text.textContent=m.body;
-  showChatMatches(m,message);
-  if(opened.has(message.id))message.querySelector('details')?.setAttribute('open','');
+  showChatMatches(m,message,expandMemoryFor===m.id||opened.has(message.id));
  });
  box.scrollTop=follow?box.scrollHeight:oldTop;
  syncChatPosition();
@@ -974,7 +981,7 @@ form.onsubmit=async e=>{
  e.preventDefault();const button=form.querySelector<HTMLButtonElement>('[type=submit]')!;button.disabled=true;
  try{
   const {trace:delta,...item}=await api<Entry & {trace:Delta}>('/api/entries',Object.fromEntries(new FormData(form)));
-  entries.push(item);dialog.close();form.reset();search.value='';groupFilter=null;category.value=item.category;setFocusGroup(delta.added_count?null:item.category);selected=item.id;
+  entries=[...entries,item];dialog.close();form.reset();search.value='';groupFilter=null;category.value=item.category;setFocusGroup(delta.added_count?null:item.category);selected=item.id;
   setTrace({kind:'change',action:'save',label:'Новая запись',origin:'Ручной ввод · '+item.title,ids:[item.id],delta});
   render();void refreshGraph();notice('Запись сохранена в SQLite');
  }
@@ -1000,9 +1007,9 @@ function updateChatControls(){
  chatSubmit.dataset.empty=String(empty&&!cloudController);
  chatSubmit.disabled=localSending||!initialHistoryReady||!memoryReady||settingsBusy||(!cloudController&&empty);
  chatField.readOnly=busy;
- chatField.placeholder=activeModel?'Напишите Тэнсайре…':'Напишите мысль…';
+ chatField.placeholder=activeModel?'Напишите Тэнсайре…':'Задайте вопрос памяти или запишите мысль…';
  openSettings.disabled=busy;
- const mode=el('chatMode');mode.textContent=activeModel?shortModel(activeModel):'Локальные заметки';
+ const mode=el('chatMode');mode.textContent=activeModel?shortModel(activeModel):'Локальная память';
  mode.title=activeModel;mode.dataset.mode=activeModel?'cloud':'local';
  chatNote.textContent=activeModel?'Cloud.ru · платный запрос · до 1 200 токенов':'Только на этом ПК';
 }
@@ -1164,7 +1171,7 @@ async function cloudReply(body:string,model:string,current:ChatTrace){
     preview.append(document.createTextNode(event.text));
     if(wasFollowing)followChat(true);else syncChatPosition();
    }else if(event.type==='done'){
-    rememberMessage(event.message);renderChat();completed=true;setCloudPhase('done');chatProgress(current,'answered');
+    current.resultMessageId=event.message.id;rememberMessage(event.message);renderChat();completed=true;setCloudPhase('done');chatProgress(current,'answered');
    }else if(event.type==='error')throw Error(event.error);
   };
   try{
@@ -1204,7 +1211,8 @@ chatForm.onsubmit=async e=>{
  if(model){await cloudReply(body,model,current);return}
  localSending=true;updateChatControls();
  try{
-  rememberMessage(await api<Message>('/api/messages',{body,memory_ids:current.ids}));clearChatDraft();renderChat();chatProgress(current,'saved-local');
+  const message=await api<Message>('/api/messages',{body,memory_ids:current.ids});
+  current.resultMessageId=message.id;rememberMessage(message);clearChatDraft();renderChat(message.id);chatProgress(current,'saved-local');
  }catch(err){
   chatProgress(current,'error',(err as Error).message);notice((err as Error).message);
  }finally{localSending=false;updateChatControls()}

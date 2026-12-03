@@ -477,3 +477,10 @@ p.conversation-empty{display:flex;align-items:center;min-height:0;margin:0;flex:
 .atlas,.chat-thread{min-width:0}
 .workspace #chat textarea:focus-visible{outline:1px solid #deb783;outline-offset:2px}
 @media(max-width:820px){main{grid-template-columns:minmax(0,1fr)}}
+
+/* Local search evidence stays compact next to the original source. */
+.trace-route .memory-excerpt,.chat-matches .memory-excerpt{
+ width:100%;margin:2px 0 5px;padding-inline-start:8px;
+ border-inline-start:1px solid #6f5637;color:#d4c7b9;
+ font-size:.75rem;line-height:1.55;overflow-wrap:anywhere;
+}
