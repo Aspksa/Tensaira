@@ -4,11 +4,14 @@ const groups = [
  ['Личность','#63dccc'],['Документы','#8cc3e9'],['Проекты','#e9b377'],['Решения','#91cfaf'],
  ['Идеи','#9084ed'],['Задачи','#9ebbe3'],['Истории','#e5a0ad'],['Связи','#66d6ba'],
 ] as const;
-type Entry = {id:number;category:string;title:string;body:string;demo:boolean};
+type Entry = {id:number;category:string;title:string;body:string;demo:boolean;import_source?:string|null;import_path?:string|null};
 type Message = {id:number;body:string;created_at:string};
 function el<T extends HTMLElement>(id:string) {return document.getElementById(id) as T}
 const svg = document.querySelector<SVGSVGElement>('#map')!, search=el<HTMLInputElement>('query'), category=el<HTMLSelectElement>('category');
 const dialog=el<HTMLDialogElement>('dialog'), form=el<HTMLFormElement>('entry');
+const importDialog=el<HTMLDialogElement>('importDialog');
+const demoToggle=el<HTMLInputElement>('hideDemo');
+try{demoToggle.checked=localStorage.getItem('tensaira.hideDemo')==='true'}catch{/* optional preference */}
 let entries:Entry[]=[], messages:Message[]=[], zoom=1, selected:number|null=null, focusGroup:string|null=null;
 let noticeTimer:number|undefined;
 let panX=0,panY=0, fullMap=false;
@@ -35,7 +38,20 @@ function active(n:SVGElement,label:string,fn:()=>void){
  n.addEventListener('click',fn);n.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();fn()}});
 }
 const pt=(r:number,a:number)=>[r*Math.cos(a),r*Math.sin(a)] as const;
-const visible=()=>{const q=search.value.trim().toLocaleLowerCase('ru'); return entries.filter(x=>(!category.value||x.category===category.value)&&(!q||(x.title+' '+x.body).toLocaleLowerCase('ru').includes(q)))};
+const shownEntries=()=>entries.filter(x=>!demoToggle.checked||!x.demo);
+const visible=()=>{
+ const q=search.value.trim().toLocaleLowerCase('ru');
+ return shownEntries().filter(x=>(!category.value||x.category===category.value)
+  &&(!q||(x.title+' '+x.body+' '+(x.import_path||'')+' '+(x.import_source||'')).toLocaleLowerCase('ru').includes(q)));
+};
+function showImportSource(entry:Entry,parent:HTMLElement){
+ if(entry.import_path)html('p',entry.import_source+' / '+entry.import_path,parent).className='import-source';
+}
+demoToggle.onchange=()=>{
+ try{localStorage.setItem('tensaira.hideDemo',String(demoToggle.checked))}catch{/* optional preference */}
+ if(!visible().some(entry=>entry.id===selected))selected=null;
+ render();
+};
 function setFocusGroup(name:string|null){
  focusGroup=name;zoom=name?1.42:1;panX=0;panY=0;
 }
@@ -70,7 +86,7 @@ function renderMapDetail(){
  const close=html('button','×',top);
  close.type='button';close.setAttribute('aria-label','Закрыть запись');
  close.onclick=()=>{selected=null;render();expand.focus()};
- html('h3',item.title,panel);html('p',item.body,panel);
+ html('h3',item.title,panel);showImportSource(item,panel);html('p',item.body,panel);
 }
 const radian=Math.PI/180;
 const widths=[30,22,32,26,52,29,25,24,39,22,22,37] as const;
@@ -217,7 +233,7 @@ function draw(){
  svgNode('path',{d:'M0 -22 Q4 -4 22 0 Q4 4 0 22 Q-4 4 -22 0 Q-4 -4 0 -22Z',fill:'#edc688'},core);
  svgNode('text',{x:0,y:37,'text-anchor':'middle',class:'core-label'},core).textContent='ЯДРО';
  active(core,'Ядро: общий вид',()=>{reset();svg.querySelector<SVGElement>('.core')?.focus({preventScroll:true})});
- el('counts').textContent=list.length+' / '+entries.length+' записей';
+ el('counts').textContent=list.length+' / '+shownEntries().length+' записей';
  el('mode').textContent=zoom===1?'ОБЩИЙ ВИД':Math.round(zoom*100)+'%'+(zoom>=LABEL_ZOOM?' · НАЗВАНИЯ':'');
 }
 function render(){
@@ -225,7 +241,7 @@ function render(){
  const entry=visible().find(x=>x.id===selected);
  if(entry){
   html('div',(entry.demo?'ПРИМЕР • ':'')+entry.category.toUpperCase(),detail).className='eyebrow';
-  html('h3',entry.title,detail);html('p',entry.body,detail);
+  html('h3',entry.title,detail);showImportSource(entry,detail);html('p',entry.body,detail);
   const back=html('button','Назад к списку',detail);back.type='button';back.onclick=()=>{category.value=entry.category;setFocusGroup(entry.category);selected=null;render()};return;
  }
  if(category.value||search.value.trim()){
@@ -261,7 +277,7 @@ svg.addEventListener('pointermove',e=>{
 for(const event of ['pointerup','pointercancel','lostpointercapture'] as const)svg.addEventListener(event,finishDrag);
 expand.onclick=()=>setFullMap(!fullMap);
 document.addEventListener('keydown',e=>{
- if(e.key==='Escape'&&fullMap&&!dialog.open){
+ if(e.key==='Escape'&&fullMap&&!dialog.open&&!importDialog.open){
   e.preventDefault();setFullMap(false);expand.focus({preventScroll:true});
  }
 });
@@ -271,7 +287,7 @@ function renderChat(){
  messages.forEach(m=>{const n=html('p',m.body,box);n.className='bubble'});box.scrollTop=box.scrollHeight;
 }
 category.add(new Option('Все разделы',''));for(const [name,color] of groups){
- category.add(new Option(name,name));el<HTMLSelectElement>('entryCategory').add(new Option(name,name));
+ category.add(new Option(name,name));el<HTMLSelectElement>('entryCategory').add(new Option(name,name));el<HTMLSelectElement>('importCategory').add(new Option(name,name));
  const button=html('button',name,el('legend'));button.type='button';button.style.setProperty('--swatch',color);button.onclick=()=>focus(name);
 }
 search.oninput=()=>{selected=null;render()};category.onchange=()=>{selected=null;setFocusGroup(category.value||null);render()};
@@ -288,6 +304,77 @@ el<HTMLFormElement>('chat').onsubmit=async e=>{
  e.preventDefault();const field=el<HTMLTextAreaElement>('message'), body=field.value.trim(), button=el('chat').querySelector<HTMLButtonElement>('button')!;if(!body)return;button.disabled=true;
  try{messages.push(await api<Message>('/api/messages',{body}));if(field.value.trim()===body)field.value='';renderChat()}
  catch(err){notice((err as Error).message)}finally{button.disabled=false}
+};
+const importForm=el<HTMLFormElement>('importForm'), importFields=el<HTMLFieldSetElement>('importFields');
+const importFolder=el<HTMLInputElement>('importFolder'), importFiles=el<HTMLInputElement>('importFiles');
+const importSource=el<HTMLInputElement>('importSource'), importCategory=el<HTMLSelectElement>('importCategory');
+const importSubmit=el<HTMLButtonElement>('importSubmit'), importClose=el<HTMLButtonElement>('importClose');
+const importStatus=el('importStatus');
+const allowedText=/\.(txt|md|markdown)$/i, singleSize=256*1024, batchSize=4*1024*1024;
+type ImportFile={file:File;path:string};
+type ImportTotals={added:number;updated:number;unchanged:number};
+let staged:ImportFile[]=[], skipped=0, importing=false;
+function selectImport(input:HTMLInputElement,other:HTMLInputElement){
+ if(!input.files?.length)return;
+ other.value='';
+ const list=[...input.files];
+ const root=list[0].webkitRelativePath.split('/')[0];
+ importSource.value=(root||'Выбранные файлы').slice(0,120);
+ const supported=list.filter(f=>allowedText.test(f.name));
+ staged=supported.filter(f=>f.size<=singleSize).map(file=>{
+  const relative=file.webkitRelativePath;
+  return {file,path:relative?relative.split('/').slice(1).join('/'):file.name};
+ });
+ skipped=list.length-staged.length;
+ const exceeds=staged.length>100||staged.reduce((acc,x)=>acc+x.file.size,0)>batchSize;
+ importSubmit.disabled=exceeds||staged.length===0;
+ importStatus.textContent=exceeds?'За раз можно выбрать до 100 текстовых файлов общим размером до 4 МиБ.':
+  'Готово к импорту: '+staged.length+(skipped?' · Пропущено (формат или размер): '+skipped:'');
+}
+importFolder.onchange=()=>selectImport(importFolder,importFiles);
+importFiles.onchange=()=>selectImport(importFiles,importFolder);
+el('importOpen').onclick=()=>{
+ importForm.reset();staged=[];skipped=0;importSubmit.disabled=true;
+ importCategory.value=category.value||'Документы';
+ importStatus.textContent='Выберите файлы UTF‑8 (до 256 КиБ каждый).';
+ importDialog.showModal();
+};
+importClose.onclick=()=>{if(!importing)importDialog.close()};
+importDialog.addEventListener('cancel',e=>{if(importing)e.preventDefault()});
+importForm.onsubmit=async e=>{
+ e.preventDefault();
+ if(importing||!staged.length)return;
+ const source=importSource.value.trim(), section=importCategory.value;
+ if(!source){importStatus.textContent='Введите название источника.';return}
+ importing=true;importFields.disabled=true;importSubmit.disabled=true;importClose.disabled=true;
+ importStatus.textContent='Читаю выбранные файлы…';
+ try{
+  const files:Array<{path:string;body:string}>=[];
+  const unreadable:string[]=[];
+  const decoder=new TextDecoder('utf-8',{fatal:true});
+  for(const {file,path} of staged){
+   try{
+    if(file.size>singleSize)throw Error('limit');
+    const body=decoder.decode(await file.arrayBuffer());
+    if(body.includes(String.fromCharCode(0)))throw Error('binary');
+    files.push({path,body});
+   }catch{unreadable.push(path)}
+  }
+  if(!files.length){importStatus.textContent='Нет подходящих файлов UTF‑8 до 256 КиБ.';return}
+  const payload={source,category:section,files};
+  if(new Blob([JSON.stringify(payload)]).size>9*1024*1024)throw Error('Выберите меньшую порцию файлов.');
+  importStatus.textContent='Сохраняю записи локально…';
+  const counts=await api<ImportTotals>('/api/import',payload);
+  const ignored=skipped+unreadable.length;
+  const summary='Добавлено: '+counts.added+' · Обновлено: '+counts.updated+' · Без изменений: '+counts.unchanged+
+   (ignored?' · Пропущено: '+ignored:'');
+  importStatus.textContent=summary+(unreadable.length?
+   '. Не прочитаны (лимит или не UTF‑8): '+unreadable.slice(0,3).join(', ')+(unreadable.length>3?' и ещё '+(unreadable.length-3):''):'');
+  try{
+   entries=await api<Entry[]>('/api/entries');search.value='';category.value=section;setFocusGroup(section);selected=null;render();
+  }catch{importStatus.textContent+=' · Записи сохранены. Обновите страницу для просмотра.'}
+ }catch(err){importStatus.textContent=(err as Error).message}
+ finally{importing=false;importFields.disabled=false;importSubmit.disabled=false;importClose.disabled=false}
 };
 render();renderChat();
 Promise.all([api<Entry[]>('/api/entries'),api<Message[]>('/api/messages')]).then(([a,b])=>{entries=a;messages=b;render();renderChat()}).catch(e=>{notice(e.message);el('counts').textContent='База недоступна'});

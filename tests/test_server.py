@@ -60,5 +60,49 @@ class Flow(unittest.TestCase):
                 self.assertEqual(len(request(url + "/api/entries")[1]), 37)
                 self.assertEqual(request(url + "/api/messages")[1][0]["body"], "Привет")
 
+    def test_import_add_update_and_persistence(self):
+        with tempfile.TemporaryDirectory() as data:
+            first = {"source": "Роман", "category": "Документы",
+                     "files": [{"path": "часть 1/сцена.md", "body": "## Начало\nПривет.\n"},
+                               {"path": "часть 2/сцена.md", "body": "## Продолжение\n"},
+                               {"path": "notes.TXT", "body": ""}]}
+            with run_server(data) as url:
+                self.assertEqual(request(url + "/api/import", first), (200, {"added": 3, "updated": 0, "unchanged": 0}))
+                rows = request(url + "/api/entries")[1]
+                self.assertEqual(len(rows), 39)
+                imported = {row["import_path"]: row for row in rows if row["import_source"] == "Роман"}
+                original_id = imported["часть 1/сцена.md"]["id"]
+                self.assertEqual(imported["часть 1/сцена.md"]["body"], "## Начало\nПривет.\n")
+                self.assertEqual(request(url + "/api/import", first)[1], {"added": 0, "updated": 0, "unchanged": 3})
+                first["files"][0]["body"] = "Новая версия\n"
+                self.assertEqual(request(url + "/api/import", first)[1], {"added": 0, "updated": 1, "unchanged": 2})
+                second = dict(first, source="Другой роман", files=first["files"][:1])
+                self.assertEqual(request(url + "/api/import", second)[1], {"added": 1, "updated": 0, "unchanged": 0})
+            with run_server(data) as url:
+                rows = request(url + "/api/entries")[1]
+                self.assertEqual(len(rows), 40)
+                self.assertEqual(sum(r["demo"] for r in rows), 36)
+                row = next(r for r in rows if r["id"] == original_id)
+                self.assertEqual(row["body"], "Новая версия\n")
+                self.assertEqual(row["import_source"], "Роман")
+
+    def test_import_rejects_bad_batch_without_partial_write(self):
+        with tempfile.TemporaryDirectory() as data, run_server(data) as url:
+            source = {"source": "Документы", "category": "Документы"}
+            good = {"path": "legal.md", "body": "text"}
+            for invalid in [{"path": "../bad.txt", "body": "x"},
+                            {"path": "x.exe", "body": "x"},
+                            {"path": "large.md", "body": "x" * (256 * 1024 + 1)},
+                            {"path": "binary.txt", "body": "zero\0byte"},
+                            good]:
+                with self.subTest(path=invalid["path"]), self.assertRaises(HTTPError) as err:
+                    request(url + "/api/import", dict(source, files=[good, invalid]))
+                self.assertEqual(err.exception.code, 400)
+            with self.assertRaises(HTTPError) as err:
+                request(url + "/api/import", dict(source, files=[good]), {"Origin": "https://example.com"})
+            self.assertEqual(err.exception.code, 403)
+            self.assertEqual(len(request(url + "/api/entries")[1]), 36)
+
+
 if __name__ == "__main__":
     unittest.main()

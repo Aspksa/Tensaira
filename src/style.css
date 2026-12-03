@@ -45,3 +45,15 @@
 .atlas-expanded .legend{margin-top:7px;max-height:76px;overflow-y:auto}
 @media(max-width:600px){.atlas-actions{flex-wrap:wrap;max-width:48%}.atlas-actions button{font-size:.77rem;padding:6px 8px}.atlas-expanded .atlas-actions{max-width:none}.atlas-expanded .atlas>.eyebrow{display:none}}
 @media(prefers-reduced-motion:reduce){.map-camera{transition:none}}
+
+.demo-toggle{display:flex;align-items:center;gap:6px;min-height:36px;font-size:.81rem;color:var(--muted);white-space:nowrap}
+.demo-toggle input{width:auto;accent-color:var(--gold)}
+#importDialog{width:min(560px,calc(100% - 24px))}
+#importDialog fieldset{border:0;padding:0;margin:0;min-width:0;display:grid;gap:10px}
+.pickers{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.pickers label{min-width:0;font-size:.85rem}
+.pickers input{min-width:0;font-size:.78rem}
+.import-hint,.import-source{font-size:.77rem}
+#importStatus{color:#edc688;overflow-wrap:anywhere;min-height:1.55em}
+.detail>p:not(.import-source){max-height:36vh;overflow:auto}
+@media(max-width:480px){.pickers{grid-template-columns:1fr}.filters .demo-toggle{min-height:22px}}

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import socket
 import sqlite3
+import unicodedata
 import urllib.request
 from urllib.parse import urlsplit
 import webbrowser
@@ -16,11 +17,16 @@ DATA = Path(os.environ.get("TENSAIRA_DATA", ROOT / "data")).resolve()
 DIST = ROOT / "dist"
 GROUPS = ("Память", "Знания", "Навыки", "Опыт", "Личность", "Документы",
           "Проекты", "Решения", "Идеи", "Задачи", "Истории", "Связи")
+IMPORT_LIMIT = 100
+FILE_LIMIT = 256 * 1024
+BATCH_TEXT_LIMIT = 4 * 1024 * 1024
+IMPORT_REQUEST_LIMIT = 9 * 1024 * 1024
 
 @contextmanager
 def db():
     conn = sqlite3.connect(DATA / "tensaira.sqlite3", timeout=5)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
     try:
         with conn:
             yield conn
@@ -41,6 +47,11 @@ def init():
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS document_imports (
+          source TEXT NOT NULL, relative_path TEXT NOT NULL,
+          entry_id INTEGER NOT NULL UNIQUE REFERENCES entries(id) ON DELETE CASCADE,
+          PRIMARY KEY (source, relative_path)
+        );
         """)
         if c.execute("INSERT OR IGNORE INTO settings VALUES ('demo_v1')").rowcount:
             c.executemany("INSERT INTO entries(category,title,body,demo) VALUES(?,?,?,1)", (
@@ -83,14 +94,20 @@ class Handler(SimpleHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/api/status":
             return self.json(200, {"app": "tensaira", "data": str(DATA)})
-        if path in ("/api/entries", "/api/messages"):
-            table = "entries" if path.endswith("entries") else "messages"
+        if path == "/api/entries":
             with db() as c:
-                rows = [dict(row) for row in c.execute(f"SELECT * FROM {table} ORDER BY id")]
-            if table == "entries":
-                for row in rows:
-                    row["demo"] = bool(row["demo"])
+                rows = [dict(row) for row in c.execute("""
+                    SELECT entries.*, document_imports.source AS import_source,
+                           document_imports.relative_path AS import_path
+                    FROM entries LEFT JOIN document_imports ON document_imports.entry_id=entries.id
+                    ORDER BY entries.id
+                """)]
+            for row in rows:
+                row["demo"] = bool(row["demo"])
             return self.json(200, rows)
+        if path == "/api/messages":
+            with db() as c:
+                return self.json(200, [dict(row) for row in c.execute("SELECT * FROM messages ORDER BY id")])
         if path.startswith("/api/"):
             return self.json(404, {"error": "Маршрут не найден."})
         return super().do_GET()
@@ -100,23 +117,32 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.trusted_host() or origin not in (None, f"http://127.0.0.1:{self.server.server_port}"):
             return self.json(403, {"error": "Доступен только локальный адрес."})
         path = urlsplit(self.path).path
-        if path not in ("/api/entries", "/api/messages"):
+        if path not in ("/api/entries", "/api/messages", "/api/import"):
             return self.json(404, {"error": "Маршрут не найден."})
         if self.headers.get_content_type() != "application/json":
             return self.json(415, {"error": "Ожидается JSON."})
         try:
             n = int(self.headers.get("Content-Length", "0"))
-            if not 0 < n <= 32_000:
+            limit = IMPORT_REQUEST_LIMIT if path == "/api/import" else 32_000
+            if n > limit:
+                return self.json(413, {"error": "Слишком много данных для одного запроса."})
+            if n <= 0:
                 raise ValueError()
             value = json.loads(self.rfile.read(n))
             if not isinstance(value, dict):
                 raise ValueError()
+            if path == "/api/import":
+                try:
+                    source, category, files = parse_import(value)
+                except (ValueError, RecursionError) as err:
+                    return self.json(400, {"error": str(err) or "Некорректные данные импорта."})
+                return self.json(200, save_import(source, category, files))
             body = clean(value.get("body"), 4000)
             if path == "/api/entries":
                 title, category = clean(value.get("title"), 100), value.get("category")
                 if category not in GROUPS:
                     raise ValueError()
-        except (ValueError, UnicodeError):
+        except (ValueError, RecursionError):
             return self.json(400, {"error": "Проверьте заполнение полей и длину текста."})
         with db() as c:
             if path == "/api/entries":
@@ -127,6 +153,73 @@ class Handler(SimpleHTTPRequestHandler):
                 row_id = c.execute("INSERT INTO messages(body) VALUES(?)", (body,)).lastrowid
                 row = dict(c.execute("SELECT * FROM messages WHERE id=?", (row_id,)).fetchone())
         return self.json(201, row)
+
+def parse_import(value):
+    """Validate user-selected text data, never resolve the supplied paths on disk."""
+    source = unicodedata.normalize("NFC", clean(value.get("source"), 120))
+    if any(ord(ch) < 32 for ch in source):
+        raise ValueError("Недопустимое название источника.")
+    source.encode("utf-8")
+    category, items = value.get("category"), value.get("files")
+    if category not in GROUPS:
+        raise ValueError("Выберите раздел карты.")
+    if not isinstance(items, list) or not 1 <= len(items) <= IMPORT_LIMIT:
+        raise ValueError("За раз можно импортировать от 1 до 100 файлов.")
+    seen, files, total = set(), [], 0
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("Недопустимая запись в списке файлов.")
+        path, body = item.get("path"), item.get("body")
+        if not isinstance(path, str) or not 1 <= len(path) <= 1024:
+            raise ValueError("Слишком длинное или пустое имя файла.")
+        path = unicodedata.normalize("NFC", path)
+        path.encode("utf-8")
+        parts = path.split("/")
+        if any(part in ("", ".", "..") for part in parts) or any(
+                ord(ch) < 32 or ch in "\\:" for ch in path):
+            raise ValueError("Нужен безопасный относительный путь к файлу.")
+        filename, extension = os.path.splitext(parts[-1])
+        if extension.lower() not in (".txt", ".md", ".markdown"):
+            raise ValueError("Поддерживаются только TXT и Markdown.")
+        if path in seen:
+            raise ValueError("Во входном списке есть одинаковые пути.")
+        if not isinstance(body, str) or chr(0) in body:
+            raise ValueError("В файле должен быть текст UTF-8.")
+        size = len(body.encode("utf-8"))
+        if size > FILE_LIMIT:
+            raise ValueError("Один файл может занимать не больше 256 КиБ.")
+        total += size
+        if total > BATCH_TEXT_LIMIT:
+            raise ValueError("Общий размер текста не должен превышать 4 МиБ.")
+        seen.add(path)
+        files.append((path, filename.strip()[:100] or parts[-1][:100], body))
+    return source, category, files
+
+
+def save_import(source, category, files):
+    counts = dict(added=0, updated=0, unchanged=0)
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        for path, title, body in files:
+            prior = c.execute("""
+                SELECT entries.id, entries.title, entries.body, entries.category
+                FROM document_imports JOIN entries ON entries.id=document_imports.entry_id
+                WHERE document_imports.source=? AND document_imports.relative_path=?
+            """, (source, path)).fetchone()
+            if prior is None:
+                entry_id = c.execute("INSERT INTO entries(category,title,body) VALUES(?,?,?)",
+                                     (category, title, body)).lastrowid
+                c.execute("INSERT INTO document_imports(source,relative_path,entry_id) VALUES(?,?,?)",
+                          (source, path, entry_id))
+                counts["added"] += 1
+            elif (prior["title"], prior["body"], prior["category"]) == (title, body, category):
+                counts["unchanged"] += 1
+            else:
+                c.execute("UPDATE entries SET category=?, title=?, body=? WHERE id=?",
+                          (category, title, body, prior["id"]))
+                counts["updated"] += 1
+    return counts
+
 
 def clean(value, limit):
     if not isinstance(value, str) or not (0 < len(value.strip()) <= limit):
