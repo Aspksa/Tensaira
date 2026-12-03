@@ -14,9 +14,12 @@
 <header class="conversation-head">
 <div class="chat-insignia" aria-hidden="true"><svg viewBox="0 0 48 48" width="48" height="48"><circle cx="24" cy="24" r="20" class="insignia-orbit"/><path d="M24 7c1.4 10.1 6.9 15.6 17 17-10.1 1.4-15.6 6.9-17 17-1.4-10.1-6.9-15.6-17-17 10.1-1.4 15.6-6.9 17-17Z" class="insignia-light"/><circle cx="38" cy="10" r="2" class="insignia-star"/></svg></div>
 <div class="conversation-title"><h2>Тэнсайра</h2><p id="chatMode">Локальные заметки</p></div></header>
+<div class="chat-thread">
 <div id="messages" class="messages" aria-label="История диалога" tabindex="0"></div>
-<form id="chat"><label class="sr" for="message">Текст сообщения</label><textarea id="message" rows="2" maxlength="4000" placeholder="Напишите мысль…"></textarea>
-<div class="composer-actions"><span id="chatNote" class="chat-note">Локально</span><button id="chatSubmit" type="submit" aria-describedby="chatNote" class="primary">Сохранить</button></div></form>
+<button id="chatLatest" class="chat-latest" type="button" aria-controls="messages" hidden>К новым сообщениям</button>
+</div>
+<form id="chat"><label class="sr" for="message">Текст сообщения</label><textarea id="message" rows="2" maxlength="4000" placeholder="Напишите мысль…" aria-describedby="chatNote chatShortcut"></textarea>
+<div class="composer-actions"><div class="composer-meta"><span id="chatNote" class="chat-note">Локально</span><span id="chatShortcut" class="chat-shortcut"><kbd id="chatKeys">Ctrl + Enter</kbd><span>отправить</span></span></div><button id="chatSubmit" type="submit" aria-describedby="chatNote" class="primary">Сохранить</button></div></form>
 </aside></main>
 <dialog id="dialog"><form id="entry"><h2>Новая запись</h2><label>Название<input name="title" required maxlength="100"></label><label>Раздел<select name="category" id="entryCategory"></select></label><label>Содержание<textarea name="body" required rows="5" maxlength="4000" aria-describedby="wikiHint"></textarea></label><p id="wikiHint" class="relations-note">Напишите [[Название записи]], чтобы связать их автоматически.</p><div class="actions"><button id="closeDialog" type="button">Отмена</button><button class="primary" type="submit">Добавить</button></div></form></dialog><dialog id="importDialog" aria-labelledby="importTitle"><form id="importForm">
 <h2 id="importTitle">Импорт документов</h2>
