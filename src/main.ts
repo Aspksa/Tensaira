@@ -1,4 +1,5 @@
 import './style.css';
+import {matchChatMemory,type MemoryHit} from './memory-match';
 import {byCategory,buckets,densityLayout,sourceBucket,type Entry,type Edge,type Unresolved,type Graph} from './atlas-data';
 const groups = [
  ['Память','#e7b471'],['Знания','#68dbce'],['Навыки','#75a9f4'],['Опыт','#c692ed'],
@@ -9,7 +10,7 @@ type Message = {id:number;body:string;created_at:string;role?:'user'|'assistant'
 type CloudSettings = {configured:boolean;storage:'windows'|'session';key_source:'windows'|'env'|'session'|'none';key_warning?:string|null;saved_model:string};
 type CatalogModel = {id:string;kind:string};
 type Catalog = CloudSettings & {models:string[];other_models?:CatalogModel[];total_models?:number;error?:string};
-type CloudEvent = {type:'saved'|'done';message:Message}|{type:'delta';text:string}|{type:'error';error:string};
+type CloudEvent = {type:'saved';message:Message;history_count:number}|{type:'done';message:Message}|{type:'delta';text:string}|{type:'error';error:string};
 type CloudPhase = 'offline'|'ready'|'connecting'|'streaming'|'done'|'error'|'stopped';
 function el<T extends HTMLElement>(id:string) {return document.getElementById(id) as T}
 const svg = document.querySelector<SVGSVGElement>('#map')!, search=el<HTMLInputElement>('query'), category=el<HTMLSelectElement>('category');
@@ -24,9 +25,13 @@ let groupFilter:{key:string;label:string}|null=null;
 let currentLayout=densityLayout(groups,new Map<string,Entry[]>());
 const edgesById=new Map<number,Edge[]>(),issuesById=new Map<number,Unresolved[]>();
 type Delta={added:Edge[];removed:Edge[];added_count:number;removed_count:number};
-type Trace={kind:'search';query:string;ids:number[];count:number;scope:string}|
+type ChatTracePhase='saving'|'saved-local'|'checking'|'waiting'|'replying'|'answered'|'stopped'|'error';
+type ChatTrace={kind:'chat';ids:number[];hits:MemoryHit[];count:number;model:string;phase:ChatTracePhase;
+ available:boolean;historyCount:number|null;error?:string;received?:boolean};
+type Trace=ChatTrace|
  {kind:'change';label:string;origin:string;ids:number[];delta:Delta;summary?:string};
-let trace:Trace|null=null,traceStarted=0;
+let trace:Trace|null=null,traceStarted=0, memoryReady=false, memoryAvailable=false;
+let chatRoutes:SVGGElement|undefined;
 let graphEpoch=0,graphState:'loading'|'ready'|'error'='loading';
 const searchIndex=new WeakMap<Entry,string>();
 let camera:SVGGElement|undefined;
@@ -173,13 +178,13 @@ function showImportSource(entry:Entry,parent:HTMLElement){
 demoToggle.onchange=()=>{
  try{localStorage.setItem('tensaira.hideDemo',String(demoToggle.checked))}catch{/* optional preference */}
  if(!selectedEntry())selected=null;
- if(trace?.kind==='search')setTrace(null);
+
  render();
 };
 function setTrace(next:Trace|null){
  trace=next;traceStarted=performance.now();
  const details=el<HTMLDetailsElement>('memoryTrace');
- const summary=next?.kind==='search'?'След поиска · '+next.count+' совпадений':next?'След работы · '+next.label:'След работы';
+ const summary=next?.kind==='chat'?'След работы · сообщение из чата':next?'След работы · '+next.label:'След работы';
  el('traceSummary').textContent=summary;
  el('traceStatus').textContent=next?summary:'';
  details.hidden=!next;details.open=!!next;
@@ -200,19 +205,19 @@ function renderTrace(rows:Entry[]){
    target?.focus({preventScroll:true});
   };
  };
- if(t.kind==='search'){
-  step('Откуда','Запрос «'+t.query+'»');
-  step('Что','Локальный поиск: название, текст, имя файла и папка · '+t.scope);
-  step('Куда',t.count?'К совпадениям на карте. Золотом подсвечены первые '+t.ids.length+'.':'Совпадений нет. На карте ничего не подсвечено.');
-  const query=t.query.toLocaleLowerCase('ru');
-  for(const id of t.ids){
-   const item=index.get(id);if(!item)continue;
+ if(t.kind==='chat'){
+  step('Откуда','Новое сообщение из чата Тэнсайры.');
+  step('Что',!t.available?'Локальная память недоступна.':t.count?'Ядро нашло записей: '+t.count+'. Золотом показано: '+t.ids.length+'.':'Ядро не нашло совпадений по словам. Записи не подсвечены.');
+  step('Куда',chatDestination(t));
+  panel.lastElementChild?.lastElementChild?.setAttribute('id','traceDestination');
+  for(const match of t.hits){
+   const item=index.get(match.id);if(!item)continue;
    const hit=html('div','',panel);hit.className='trace-route';
    record(item,hit);
-   const fields=[[item.title,'название'],[item.body,'текст'],[item.import_path,'путь файла'],[item.import_source,'источник']];
-   const matched=fields.filter(([value])=>value?.toLocaleLowerCase('ru').includes(query)).map(([,label])=>label);
-   html('small',matched.join(' · '),hit);
+   html('small','Совпадение: '+match.fields.join(' · '),hit);
   }
+  html('p',chatPrivacy(t),panel).className='trace-local trace-chat-policy';
+  return;
  }else{
   step('Откуда',t.origin);
   step('Что',t.summary||'Записи и ссылки [[Название]] проверены в локальной базе.');
@@ -237,11 +242,73 @@ function renderTrace(rows:Entry[]){
  }
  html('p','Только на этом устройстве. В Cloud.ru не отправлено.',panel).className='trace-local';
 }
+function chatPrivacy(t:ChatTrace):string{
+ if(!t.model)return 'Сообщение и найденные записи не уходят в Cloud.ru.';
+ const note='Найденные записи остаются на этом ПК и не используются моделью.';
+ if(t.historyCount===null)return note;
+ return 'Для модели подготовлено: сообщение из чата'+
+  (t.historyCount?' и фрагменты недавнего диалога ('+t.historyCount+'). ':'. ')+note;
+}
+function chatDestination(t:ChatTrace):string{
+ const model=shortModel(t.model);
+ switch(t.phase){
+ case 'saving':return 'Чат → локальная история: сохраняю сообщение.';
+ case 'saved-local':return 'Чат → локальная история SQLite: сообщение сохранено. Модель не вызывалась.';
+ case 'checking':return 'Ядро → Cloud.ru: проверяю модель '+model+'.';
+ case 'waiting':return 'Ядро → '+model+': жду ответ.';
+ case 'replying':return model+' → чат: приходит ответ.';
+ case 'answered':return model+' → чат → SQLite: ответ сохранён.';
+ case 'stopped':return 'Чтение остановлено'+(t.received?' после начала ответа.':'.');
+ case 'error':return (t.model?'Облачный ответ не завершён: ':'Не удалось сохранить сообщение: ')+(t.error||'ошибка.');
+ }
+}
+function beginChatTrace(body:string,model:string):ChatTrace{
+ const {hits,count}=matchChatMemory(body,entries);
+ const current:ChatTrace={kind:'chat',ids:hits.map(x=>x.id),hits,count,model,available:memoryAvailable,
+  phase:model?'checking':'saving',historyCount:null};
+ selected=null;setFocusGroup(null);
+ setTrace(current);render();
+ return current;
+}
+function chatProgress(current:ChatTrace,phase:ChatTracePhase,error?:string){
+ current.phase=phase;current.error=error;
+ if(phase==='replying'||phase==='answered')current.received=true;
+ if(trace!==current)return;
+ const target=el('traceDestination');
+ if(target)target.textContent=chatDestination(current);
+ const note=el('traceBody').querySelector('.trace-chat-policy');
+ if(note)note.textContent=chatPrivacy(current);
+ el('traceStatus').textContent=chatDestination(current);
+ paintChatRoutes();
+}
+function paintChatRoutes(){
+ if(!chatRoutes)return;
+ chatRoutes.replaceChildren();
+ if(trace?.kind!=='chat')return;
+ const t=trace;
+ const route=(path:string,color:'gold'|'sky',moving:boolean)=>{
+  svgNode('path',{d:path,class:'brain-route '+color,'marker-end':'url(#brain-'+color+')'},chatRoutes);
+  if(!moving||motionOff.matches)return;
+  const dot=svgNode('circle',{r:3,class:'brain-signal '+color,visibility:'hidden'},chatRoutes);
+  svgNode('animateMotion',{path,dur:'.82s',repeatCount:1},dot);
+  svgNode('set',{attributeName:'visibility',to:'visible',dur:'.82s'},dot);
+ };
+ const fresh=performance.now()-traceStarted<2200;
+ const reply=t.phase==='replying'||t.phase==='answered';
+ const active=t.phase==='checking'||t.phase==='waiting'||reply;
+ if(!reply)route('M311 -47 Q213 -66 66 -19','gold',fresh&&t.phase!=='waiting');
+ if(t.model&&active){
+  route(reply?'M-303 -46 Q-199 -69 -66 -19':'M-66 -19 Q-199 -69 -303 -46','sky',t.phase!=='answered');
+  svgNode('text',{x:-308,y:-60,class:'brain-port','text-anchor':'middle'},chatRoutes).textContent='CLOUD.RU';
+ }
+ if(reply)route('M66 -19 Q213 -66 311 -47','gold',t.phase==='replying');
+ svgNode('text',{x:313,y:-60,class:'brain-port','text-anchor':'middle'},chatRoutes).textContent='ЧАТ';
+}
 function setFocusGroup(name:string|null){
  focusGroup=name;zoom=name?1.42:1;panX=0;panY=0;
 }
 function focus(name:string){
- if(trace?.kind==='search')setTrace(null);
+
  category.value=category.value===name&&!groupFilter?'':name;
  groupFilter=null;
  setFocusGroup(category.value||null);selected=null;render();
@@ -300,7 +367,7 @@ function draw(){
  for(const edge of newEdges){traced.add(edge.source_id);traced.add(edge.target_id)}
  const priority=new Set<number>([...traced,...(focused?[focused.id,...neighbors.slice(0,28).map(x=>x.item.id)]:[])]);
  const animateTrace=performance.now()-traceStarted<2200&&!motionOff.matches;
- mapPane.classList.toggle('memory-tracing',!!trace&&animateTrace&&trace.ids.length>0);
+ mapPane.classList.toggle('memory-tracing',!!trace&&animateTrace&&(trace.kind==='chat'||trace.ids.length>0));
  const nodeRows=new Map(list.map(row=>[row.id,row]));
  if(focused)nodeRows.set(focused.id,focused);
  for(const {item} of neighbors.slice(0,28))nodeRows.set(item.id,item);
@@ -315,6 +382,10 @@ function draw(){
   svgNode('path',{d:'M0 0L8 4L0 8Z',fill:'#93e8d0'},arrow);
   const goldArrow=svgNode('marker',{id:'traceArrow',viewBox:'0 0 8 8',refX:6,refY:4,markerWidth:6,markerHeight:6,orient:'auto'},defs);
   svgNode('path',{d:'M0 0L8 4L0 8Z',fill:'#ffcf7e'},goldArrow);
+  for(const [name,fill] of [['gold','#ffcf7e'],['sky','#82d4ef']]){
+   const port=svgNode('marker',{id:'brain-'+name,viewBox:'0 0 8 8',refX:6,refY:4,markerWidth:6,markerHeight:6,orient:'auto'},defs);
+   svgNode('path',{d:'M0 0L8 4L0 8Z',fill},port);
+  }
   const pivot=svgNode('g',{transform:'translate(380 331)'});
   camera=svgNode('g',{class:'map-camera'},pivot);
  }
@@ -424,7 +495,7 @@ function draw(){
    const label=bucket.label+' · '+n+' '+(!teens&&last===1?'запись':!teens&&last>=2&&last<=4?'записи':'записей');
    svgNode('title',{},node).textContent=label;
    active(node,label,()=>{
-    if(trace?.kind==='search')setTrace(null);
+
     category.value=name;setFocusGroup(name);zoom=1.68;
     groupFilter=bucket.key==='more'||detailZoom?null:{key:bucket.key,label:bucket.label};
     selected=null;render();
@@ -444,7 +515,7 @@ function draw(){
    focus(name);svg.querySelector<SVGElement>('[data-sector="'+name+'"]')?.focus({preventScroll:true});
   });
  }
- if(trace?.kind==='search'&&animateTrace){
+ if(trace?.kind==='chat'&&animateTrace){
   for(const id of trace.ids){
    const pos=positions.get(id);if(!pos)continue;
    const [x,y]=pos;
@@ -501,6 +572,7 @@ function draw(){
     fill:color,class:'record-title'+(picked?' picked':'')},labels).textContent=shown;
   });
  }
+ chatRoutes=svgNode('g',{class:'brain-route-layer','pointer-events':'none','aria-hidden':'true'},g);paintChatRoutes();
  const core=svgNode('g',{class:'core'},g);
  svgNode('circle',{r:73,class:'core-aura'},core);
  svgNode('circle',{r:55,fill:'#13121b',stroke:'#c89b5c'},core);
@@ -523,7 +595,7 @@ function render(){
  if(entry){
   html('div',(entry.demo?'ПРИМЕР • ':'')+entry.category.toUpperCase(),detail).className='eyebrow';
   html('h3',entry.title,detail);showImportSource(entry,detail);html('p',entry.body,detail);renderRelations(entry,detail);
-  const back=html('button','Назад к списку',detail);back.type='button';back.onclick=()=>{if(trace?.kind!=='search'){groupFilter=null;category.value=entry.category;setFocusGroup(entry.category)}selected=null;render()};return;
+  const back=html('button','Назад к списку',detail);back.type='button';back.onclick=()=>{if(trace?.kind!=='chat'){groupFilter=null;category.value=entry.category;setFocusGroup(entry.category)}selected=null;render()};return;
  }
  if(category.value||search.value.trim()){
   const list=visible();html('h3',groupFilter?.label||category.value||'Результаты поиска',detail);
@@ -589,17 +661,8 @@ category.add(new Option('Все разделы',''));for(const [name,color] of g
  category.add(new Option(name,name));el<HTMLSelectElement>('entryCategory').add(new Option(name,name));el<HTMLSelectElement>('importCategory').add(new Option(name,name));
  const button=html('button',name,el('legend'));button.type='button';button.style.setProperty('--swatch',color);button.onclick=()=>focus(name);
 }
-search.oninput=()=>{if(trace?.kind==='search')setTrace(null);selected=null;render()};
-el<HTMLFormElement>('memorySearch').onsubmit=e=>{
- e.preventDefault();
- const query=search.value.trim();
- if(!query){setTrace(null);render();return}
- selected=null;const results=visible();
- setTrace({kind:'search',query,count:results.length,ids:results.slice(0,8).map(x=>x.id),
-  scope:groupFilter?.label||category.value||'все разделы'});
- render();
-};
-category.onchange=()=>{if(trace?.kind==='search')setTrace(null);selected=null;groupFilter=null;setFocusGroup(category.value||null);render()};
+search.oninput=()=>{selected=null;render()};
+category.onchange=()=>{selected=null;groupFilter=null;setFocusGroup(category.value||null);render()};
 el('in').onclick=()=>zoomBy(.15);el('out').onclick=()=>zoomBy(-.15);el('reset').onclick=reset;
 svg.addEventListener('wheel',e=>{if(!e.ctrlKey&&!e.metaKey&&!fullMap)return;e.preventDefault();zoomBy(e.deltaY<0?.12:-.12)},{passive:false});
 el('new').onclick=()=>{el<HTMLSelectElement>('entryCategory').value=category.value||groups[0][0];dialog.showModal()};
@@ -629,7 +692,7 @@ function shortModel(model:string){return model.split('/').pop()||model}
 function updateChatControls(){
  const busy=!!cloudController||localSending;
  chatSubmit.textContent=cloudController?'Стоп':activeModel?'Отправить':'Сохранить';
- chatSubmit.disabled=localSending||!initialHistoryReady||settingsBusy;
+ chatSubmit.disabled=localSending||!initialHistoryReady||!memoryReady||settingsBusy;
  chatField.readOnly=busy;
  chatField.placeholder=activeModel?'Напишите Тэнсайре…':'Напишите мысль…';
  openSettings.disabled=busy;
@@ -761,7 +824,7 @@ void loadCloudCatalog(true);
 function rememberMessage(message:Message){
  if(!messages.some(row=>row.id===message.id))messages.push(message);
 }
-async function cloudReply(body:string,model:string){
+async function cloudReply(body:string,model:string,current:ChatTrace){
  const controller=new AbortController();
  cloudController=controller;updateChatControls();setCloudPhase('connecting');
  const box=el('messages');
@@ -779,16 +842,19 @@ async function cloudReply(body:string,model:string){
   const receive=(line:string)=>{
    if(!line.trim())return;
    const event=JSON.parse(line) as CloudEvent;
-   if(event.type==='saved'){rememberMessage(event.message);chatField.value='';renderChat()}
+   if(event.type==='saved'){
+    rememberMessage(event.message);chatField.value='';renderChat();
+    current.historyCount=event.history_count;chatProgress(current,'waiting');
+   }
    else if(event.type==='delta'){
     if(!preview){
-     setCloudPhase('streaming');
+     setCloudPhase('streaming');chatProgress(current,'replying');
      const draft=html('div','',box);draft.className='bubble assistant-bubble';
      html('small','Тэнсайра',draft).title=model;preview=html('p','',draft);
     }
     preview.append(document.createTextNode(event.text));box.scrollTop=box.scrollHeight;
    }else if(event.type==='done'){
-    rememberMessage(event.message);renderChat();completed=true;setCloudPhase('done');
+    rememberMessage(event.message);renderChat();completed=true;setCloudPhase('done');chatProgress(current,'answered');
    }else if(event.type==='error')throw Error(event.error);
   };
   try{
@@ -803,9 +869,9 @@ async function cloudReply(body:string,model:string){
   }finally{await reader.cancel().catch(()=>{})}
  }catch(err){
   if(controller.signal.aborted){
-   setCloudPhase('stopped');notice('Чтение остановлено. Уже использованные токены могут быть оплачены.');
+   setCloudPhase('stopped');chatProgress(current,'stopped');notice('Чтение остановлено. Уже использованные токены могут быть оплачены.');
   }else{
-   setCloudPhase('error');notice((err as Error).message);
+   setCloudPhase('error');chatProgress(current,'error',(err as Error).message);notice((err as Error).message);
   }
   if(preview)html('small','Показ ответа прерван',preview.parentElement!);
  }finally{
@@ -815,13 +881,17 @@ async function cloudReply(body:string,model:string){
 chatForm.onsubmit=async e=>{
  e.preventDefault();
  if(cloudController){cloudController.abort();return}
- if(localSending||!initialHistoryReady)return;
+ if(localSending||!initialHistoryReady||!memoryReady||settingsBusy)return;
  const body=chatField.value.trim();
  if(!body)return;
- if(activeModel){await cloudReply(body,activeModel);return}
+ const model=activeModel, current=beginChatTrace(body,model);
+ if(model){await cloudReply(body,model,current);return}
  localSending=true;updateChatControls();
- try{rememberMessage(await api<Message>('/api/messages',{body}));chatField.value='';renderChat()}
- catch(err){notice((err as Error).message)}finally{localSending=false;updateChatControls()}
+ try{
+  rememberMessage(await api<Message>('/api/messages',{body}));chatField.value='';renderChat();chatProgress(current,'saved-local');
+ }catch(err){
+  chatProgress(current,'error',(err as Error).message);notice((err as Error).message);
+ }finally{localSending=false;updateChatControls()}
 };
 const importForm=el<HTMLFormElement>('importForm'), importFields=el<HTMLFieldSetElement>('importFields');
 const importFolder=el<HTMLInputElement>('importFolder'), importFiles=el<HTMLInputElement>('importFiles');
@@ -889,7 +959,7 @@ importForm.onsubmit=async e=>{
   importStatus.textContent=summary+(unreadable.length?
    '. Не прочитаны (лимит или не UTF‑8): '+unreadable.slice(0,3).join(', ')+(unreadable.length>3?' и ещё '+(unreadable.length-3):''):'');
   try{
-   entries=await api<Entry[]>('/api/entries');search.value='';groupFilter=null;category.value=section;setFocusGroup(counts.trace.added_count?null:section);selected=null;
+   entries=await api<Entry[]>('/api/entries');memoryAvailable=true;search.value='';groupFilter=null;category.value=section;setFocusGroup(counts.trace.added_count?null:section);selected=null;
    setTrace({kind:'change',label:'Импорт',origin:'Файлы · '+source,ids:counts.changed_ids,delta:counts.trace,summary});
    render();void refreshGraph();
   }catch{importStatus.textContent+=' · Записи сохранены. Обновите страницу для просмотра.'}
@@ -897,7 +967,9 @@ importForm.onsubmit=async e=>{
  finally{importing=false;importFields.disabled=false;importSubmit.disabled=false;importClose.disabled=false}
 };
 render();renderChat();updateChatControls();
-api<Entry[]>('/api/entries').then(rows=>{entries=rows;render();void refreshGraph()}).catch(e=>{notice(e.message);el('counts').textContent='База недоступна'});
+api<Entry[]>('/api/entries').then(rows=>{entries=rows;memoryAvailable=true;render();void refreshGraph()})
+ .catch(e=>{notice(e.message);el('counts').textContent='База недоступна'})
+ .finally(()=>{memoryReady=true;updateChatControls()});
 api<Message[]>('/api/messages').then(rows=>{
  messages=rows;renderChat();initialHistoryReady=true;updateChatControls();
 }).catch(e=>notice(e.message));

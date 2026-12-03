@@ -308,7 +308,7 @@ class Handler(SimpleHTTPRequestHandler):
         parts, length = [], 0
         upstream = cloudru.stream(model, history)
         try:
-            emit("saved", message=sent)
+            emit("saved", message=sent, history_count=len(history) - 1)
             for part in upstream:
                 length += len(part)
                 if length > 64_000:

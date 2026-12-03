@@ -165,9 +165,6 @@
 .unresolved-links p{margin:3px 0;font-size:.74rem;line-height:1.35}
 
 /* Local memory provenance, separate from the Cloud.ru reply state. */
-#memorySearch{display:flex;flex:1 1 215px;min-width:0;gap:6px}
-#memorySearch input{min-width:0}
-#memorySearch button{color:var(--gold);white-space:nowrap}
 .memory-trace{margin:8px 0 0;padding:0 4px;min-width:0;overflow-wrap:anywhere}
 .memory-trace summary{color:var(--gold);font-size:.84rem;cursor:pointer;width:fit-content;padding:6px 0}
 .trace-body{max-height:215px;overflow:auto;display:flex;flex-wrap:wrap;gap:4px 8px;padding:2px 6px 5px 0;align-items:center}
@@ -190,3 +187,8 @@
 @media(prefers-reduced-motion:reduce){.trace-halo.pulse-once,.memory-tracing .core-aura,.trace-search-route{animation:none}}
 .trace-touched{width:100%;font-size:.75rem;color:var(--muted)}
 .trace-route small{color:var(--muted)}
+/* Chat enters the map on the right, Cloud.ru replies from the left. */
+.brain-route{fill:none;stroke-width:1.55;stroke-dasharray:3 4;opacity:.87;vector-effect:non-scaling-stroke}
+.brain-route.gold{stroke:#ffcf7e}.brain-route.sky{stroke:#82d4ef}
+.brain-signal.gold{fill:#fff0d6}.brain-signal.sky{fill:#c5f3ff}
+.brain-port{font:650 10px ui-monospace,monospace;letter-spacing:1px;fill:#d7c6ab;paint-order:stroke;stroke:#0b0c12;stroke-width:4px}

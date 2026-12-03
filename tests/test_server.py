@@ -123,6 +123,8 @@ class Flow(unittest.TestCase):
             self.assertEqual(state["other_models"], [{"id": "BAAI/bge-m3", "kind": "embedding"}])
             self.assertEqual(state["total_models"], 2)
             request(url + "/api/messages", {"body": "private local only"})
+            request(url + "/api/entries", {"title": "Секретный документ", "category": "Документы",
+                                           "body": "private local only"})
             for bad in ({"body": "Привет", "model": model},
                         {"body": "Привет", "model": "embedding/not-chat", "allow_paid": True}):
                 with self.assertRaises(HTTPError) as err:
@@ -138,6 +140,8 @@ class Flow(unittest.TestCase):
                     events = [json.loads(line) for line in res]
                 self.assertEqual([x["type"] for x in events],
                                  ["saved", "delta", "delta", "done" if prompt == "Привет" else "error"])
+                self.assertEqual(events[0]["history_count"], 0 if prompt == "Привет" else 2)
+                self.assertNotIn("private local only", repr(events))
                 self.assertNotIn("internal should not leak", repr(events))
             rows = request(url + "/api/messages")[1]
             self.assertEqual([r["role"] for r in rows], ["user", "user", "assistant", "user"])
