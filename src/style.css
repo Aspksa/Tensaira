@@ -379,3 +379,49 @@ p.conversation-empty{display:flex;align-items:center;min-height:0;margin:0;flex:
  .directory-heading,.directory-sample{display:none}
  .atlas-expanded .atlas-scene{flex:1}
 }
+
+/* Quiet depth in the background; only real nodes and confirmed links react. */
+.map#mapPane{background:#0b0b10}
+.atlas-scene{background:radial-gradient(ellipse at 42% 42%,#110f1b 0,transparent 71%),#08090e}
+.cosmic-dust{stroke-linecap:round;stroke-width:.73}
+.cosmic-dust.dust-0{stroke:#ad95a1;opacity:.29}
+.cosmic-dust.dust-1{stroke:#8094b7;opacity:.34}
+.cosmic-dust.dust-2{stroke:#e3c9a0;opacity:.35}
+.distant-ray{fill:none;stroke:#e2c4ac;opacity:.29;stroke-width:.55}
+.distant-flare .deep-star{fill:#fff0d9;opacity:.66}
+.constellation-nebula{opacity:.72}
+.constellation.is-dim{opacity:.18}
+.constellation:is(.is-active,.is-previewed) .constellation-nebula{opacity:1}
+.constellation.is-previewed{opacity:1}
+.constellation:is(.is-active,.is-previewed) .constellation-caption{fill:#fff0db}
+.constellation-wire{opacity:.195}
+.constellation-wire.is-hot{opacity:.8}
+.constellation-trunk.is-dim{opacity:.055}
+.constellation-star .star-fill{filter:drop-shadow(0 0 2.8px var(--sector))}
+.constellation-star:is(.picked,.is-traced,.is-previewed,.related) .star-fill{filter:drop-shadow(0 0 7px var(--sector))}
+.constellation-star:is(.picked,.is-previewed) .star-heart{fill:#fffef0}
+.constellation-star.is-previewed{opacity:1}
+.selection-ray{fill:none;stroke:#fff1cf;stroke-width:.8;stroke-linecap:round;opacity:.72;vector-effect:non-scaling-stroke}
+.atlas-link-halo{fill:none;stroke:#9ae9d2;stroke-width:6;stroke-linecap:round;opacity:.18;vector-effect:non-scaling-stroke}
+.atlas-link-halo.is-new{stroke:#ffd095}
+.atlas-relation:not(.trace-new){stroke:#b3f4df;stroke-width:1.55}
+.atlas-relation.is-incoming{opacity:.84;stroke-dasharray:3 4}
+.map-label-leader{fill:none;stroke:var(--pin);stroke-width:1;opacity:.7}
+.map-label-plaque{fill:#151521;stroke:var(--pin);stroke-width:.65;stroke-opacity:.72}
+.map-selected-label .record-title{font-size:10px;fill:#fff0da;stroke:none}
+.core-diffraction{fill:none;stroke:#fff0cc;stroke-width:.85;stroke-linecap:round;opacity:.5}
+.constellation-core-light{filter:drop-shadow(0 0 7px #fff3d3) drop-shadow(0 0 20px #c784508f)}
+.directory-heading{display:flex;align-items:center;justify-content:space-between;gap:4px;padding-top:5px}
+.directory-heading small{font-size:.64rem;color:#c5ad8b}
+.atlas-directory .directory-group{padding-inline:7px}
+.atlas-directory .directory-group:hover,.atlas-directory .directory-group[aria-pressed=true]{background:linear-gradient(90deg,#d9bc9d1c,#d9bc9d06)}
+.atlas-directory .directory-sample button[aria-pressed=true]{color:#ffe8c7}
+.atlas-directory .directory-sample button:focus-visible{outline-offset:-1px}
+.maphint{color:#c6a889}
+@media(min-width:621px){.atlas-directory{box-shadow:inset -1px 0 #d9bf9f13}}
+@media(max-width:620px){.directory-heading{display:none}.atlas-directory .directory-group{padding-inline:6px}}
+/* Replace the browser's square SVG outline with a focus mark on the node itself. */
+#map :is(.constellation-star,.constellation-anchor,.constellation-more,.core):focus{outline:none}
+#map .constellation-star:focus-visible .star-fill{stroke:#fff4d8;stroke-width:1.55;vector-effect:non-scaling-stroke}
+#map .constellation-anchor:focus-visible .anchor-orbit,#map .constellation-more:focus-visible .cluster-disc{stroke:#fff0d3;stroke-width:2}
+#map .core:focus-visible .core-aura{stroke:#fff0d3;stroke-width:2;opacity:.91}

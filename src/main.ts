@@ -384,13 +384,47 @@ function renderMapDetail(){
  close.onclick=()=>{selected=null;render();expand.focus()};
  html('h3',item.title,panel);showImportSource(item,panel);html('p',item.body,panel);renderRelations(item,panel);
 }
+function watchDirectory(target:HTMLButtonElement,locate:()=>SVGElement|null){
+ const refresh=()=>locate()?.classList.toggle('is-previewed',target.matches(':hover,:focus-visible'));
+ for(const action of ['pointerenter','pointerleave','focus','blur'])target.addEventListener(action,refresh);
+}
+function makeNightSky(defs:SVGDefsElement){
+ const nebulae=[
+  {x:146,y:190,rx:280,ry:118,angle:29,light:'#674987',opacity:.21},
+  {x:630,y:432,rx:252,ry:171,angle:-35,light:'#403281',opacity:.19},
+  {x:502,y:190,rx:255,ry:111,angle:19,light:'#886040',opacity:.145},
+  {x:270,y:558,rx:287,ry:102,angle:-29,light:'#94476c',opacity:.15},
+ ];
+ const horizon=svgNode('g',{class:'constellation-backdrop','aria-hidden':'true','pointer-events':'none'});
+ for(const [i,n] of nebulae.entries()){
+  const fog=svgNode('radialGradient',{id:'horizon-nebula-'+i},defs);
+  for(const [offset,strength] of [[0,1],[.31,.55],[.66,.19],[1,0]])
+   svgNode('stop',{offset:(offset*100)+'%','stop-color':n.light,'stop-opacity':n.opacity*strength},fog);
+  svgNode('ellipse',{cx:n.x,cy:n.y,rx:n.rx,ry:n.ry,transform:'rotate('+n.angle+' '+n.x+' '+n.y+')',
+   fill:'url(#horizon-nebula-'+i+')'},horizon);
+ }
+ for(let layer=0;layer<3;layer++){
+  const path=Array.from({length:92},(_,j)=>{
+   const i=j+layer*127, x=shot(noise(i*3)*758),y=shot(noise(i*3+401)*676);
+   return 'M'+x+' '+y+'h'+(.17+noise(i+621)*1.1).toFixed(1);
+  }).join(' ');
+  svgNode('path',{class:'cosmic-dust dust-'+layer,d:path},horizon);
+ }
+ for(let i=0;i<24;i++){
+  const x=shot(noise(i+487)*745+7),y=shot(noise(i+681)*650+10),bright=noise(i+829)>.73;
+  const star=svgNode('g',{class:bright?'distant-flare':'distant-pin',transform:'translate('+x+' '+y+')'},horizon);
+  if(bright)svgNode('path',{d:'M-2.8 0h5.6 M0 -2.8v5.6',class:'distant-ray'},star);
+  svgNode('circle',{r:bright?1.18:.57,class:'deep-star'},star);
+ }
+}
 function renderDirectory(all:Map<string,Entry[]>,filtered:Map<string,Entry[]>){
  const directory=el('atlasDirectory');
  const activeElement=document.activeElement;
  const restore=activeElement instanceof HTMLElement&&directory.contains(activeElement)?activeElement.dataset.directoryKey:undefined;
  const top=directory.scrollTop,left=directory.scrollLeft;
  directory.replaceChildren();
- html('div','СОЗВЕЗДИЯ',directory).className='directory-heading';
+ const label=html('div','',directory);label.className='directory-heading';
+ html('span','СОЗВЕЗДИЯ',label);html('small',String(all.size).padStart(2,'0'),label);
  const allButton=html('button','Вся память',directory);allButton.type='button';allButton.className='directory-all';allButton.dataset.directoryKey='all';
  allButton.setAttribute('aria-pressed',String(!category.value&&!search.value.trim()));allButton.onclick=()=>reset();
  const picked=selectedEntry();
@@ -403,6 +437,7 @@ function renderDirectory(all:Map<string,Entry[]>,filtered:Map<string,Entry[]>){
   html('span',name,btn);html('small',String(rows.length),btn);
   btn.setAttribute('aria-pressed',String(category.value===name));
   btn.onclick=()=>focus(name);
+  watchDirectory(btn,()=>svg.querySelector<SVGElement>('[data-name="'+name+'"]'));
   if(category.value!==name&&picked?.category!==name)return;
   const subset=filtered.get(name)||[], list=html('div','',directory);list.className='directory-sample';
   const shortlist=picked?.category===name?[picked,...subset.filter(row=>row.id!==picked.id)].slice(0,7):subset.slice(0,7);
@@ -410,6 +445,7 @@ function renderDirectory(all:Map<string,Entry[]>,filtered:Map<string,Entry[]>){
    const record=html('button',entry.title,list);record.type='button';record.dataset.directoryKey='note-'+entry.id;
    record.setAttribute('aria-pressed',String(selected===entry.id));record.title=entry.title;
    record.onclick=()=>selectRecord(entry.id);
+   watchDirectory(record,()=>svg.querySelector<SVGElement>('[data-key="star-'+entry.id+'"]'));
   }
   if(subset.length>7){
    const more=html('button','Все записи · '+subset.length,list);
@@ -459,22 +495,19 @@ function draw(){
   groups.forEach((_,i)=>{
    const glow=svgNode('radialGradient',{id:'cluster-light-'+i},defs);
    const color=skyPoint(i).color;
-   for(const [offset,opacity] of [['0%','.32'],['40%','.1'],['100%','0']])
+   for(const [offset,opacity] of [['0%','.39'],['25%','.21'],['58%','.062'],['100%','0']])
     svgNode('stop',{offset,'stop-color':color,'stop-opacity':opacity},glow);
   });
+  makeNightSky(defs);
   const pivot=svgNode('g',{transform:'translate(380 331)'});
   camera=svgNode('g',{class:'map-camera'},pivot);
  }
  const g=camera;g.replaceChildren();updateCamera();
  const labelSpecs:Array<{x:number;y:number;theta:number;item:Entry;color:string;picked:boolean}> = [];
- const backdrop=svgNode('g',{class:'constellation-backdrop','aria-hidden':'true','pointer-events':'none'},g);
- svgNode('path',{class:'cosmic-dust',d:Array.from({length:220},(_,i)=>
-  'M'+shot((noise(i*3)-.5)*756)+' '+shot((noise(i*3+401)-.5)*657)+'h'+(.3+noise(i+621)*1.2).toFixed(1)).join(' ')},backdrop);
- for(let i=0;i<18;i++)svgNode('circle',{cx:shot((noise(i+487)-.5)*752),cy:shot((noise(i+681)-.5)*640),
-  r:noise(i+829)>.73?1.18:.57,class:'deep-star'},backdrop);
- svgNode('circle',{r:107,fill:'url(#halo)'},backdrop);
+ svgNode('circle',{r:118,fill:'url(#halo)','pointer-events':'none'},g);
  const scaffold=svgNode('g',{class:'constellation-scaffold','aria-hidden':'true','pointer-events':'none'},g);
  const edgeLayer=svgNode('g',{class:'atlas-edges','pointer-events':'none'},g);
+ const wireCast=svgNode('g',{class:'atlas-link-cast','pointer-events':'none','aria-hidden':'true'},edgeLayer);
  const clusterLayer=svgNode('g',{class:'constellation-sky'},g);
  const positions=new Map<number,readonly [number,number]>();
  const detailZoom=zoom>=LABEL_ZOOM;
@@ -492,7 +525,8 @@ function draw(){
   const sparse=category.value===name||detailZoom;
   const {chosen,remaining}=clusterNodes(inGroup,priority,sparse&&!dim);
   const glowSize=clampConstellation(count);
-  svgNode('circle',{r:glowSize*1.6,fill:'url(#cluster-light-'+i+')',class:'constellation-nebula','pointer-events':'none'},area);
+  svgNode('ellipse',{rx:glowSize*1.74,ry:glowSize*1.23,transform:'rotate('+(-28+i*13)+')',
+   fill:'url(#cluster-light-'+i+')',class:'constellation-nebula','pointer-events':'none'},area);
   const axis=Math.atan2(y,x);
   const sx=62*Math.cos(axis),sy=62*Math.sin(axis),tx=x-10*Math.cos(axis),ty=y-10*Math.sin(axis);
   svgNode('path',{d:'M'+sx+' '+sy+' Q'+(x*.56+y*.09)+' '+(y*.66-x*.07)+' '+tx+' '+ty,
@@ -508,12 +542,13 @@ function draw(){
    const star=svgNode('g',{class:'point constellation-star'+(faint?' record-dim':'')+
     (picked?' picked':'')+(isRelated?' related':'')+(isTraced?' is-traced':''),
     transform:'translate('+shot(point.x)+' '+shot(point.y)+')','data-key':'star-'+item.id},points);
-   const r=picked?5.7:isTraced?4.7:2.6+point.shine*1.7;
+   const r=picked?6.0:isTraced?4.9:isRelated?4.7:2.25+point.shine*1.55;
    svgNode('circle',{r:9,fill:'transparent'},star);
    svgNode('circle',{r:r*3.4,fill:'url(#cluster-light-'+i+')','pointer-events':'none'},star);
    svgNode('circle',{r,class:'star-fill'},star);
    svgNode('circle',{r:r*.39,class:'star-heart'},star);
    if(picked||isTraced)svgNode('circle',{r:r+4,class:'trace-halo'+(animateTrace?' pulse-once':'')},star);
+   if(picked)svgNode('path',{d:'M-19 0h6M13 0h6M0 -19v6M0 13v6',class:'selection-ray','pointer-events':'none'},star);
    svgNode('title',{},star).textContent=item.title;
    if(picked||isTraced||isRelated||(sparse&&!dim&&j<5))
     labelSpecs.push({x:px,y:py,theta:Math.atan2(point.y,point.x),item,color,picked});
@@ -639,7 +674,9 @@ function draw(){
    const bend=Math.min(182,Math.max(Math.min(94,distance*.31),2.04*(88-Math.abs(outward))))*(outward<0?-1:1);
    const cx=mx-uy*bend,cy=my+ux*bend;
    const both=!isNew&&!fresh.has(reverse)&&allKeys.has(reverse);
-   const line=svgNode('path',{d:'M'+(start[0]+ux*len)+' '+(start[1]+uy*len)+' Q'+cx+' '+cy+' '+(end[0]-ux*len)+' '+(end[1]-uy*len),
+   const d='M'+(start[0]+ux*len)+' '+(start[1]+uy*len)+' Q'+cx+' '+cy+' '+(end[0]-ux*len)+' '+(end[1]-uy*len);
+   svgNode('path',{d,class:'atlas-link-halo'+(isNew?' is-new':'')},wireCast);
+   const line=svgNode('path',{d,
     class:'atlas-relation'+(edge.target_id===focused?.id?' is-incoming':'')+(isNew?' trace-new':''),
     'marker-end':isNew?'url(#traceArrow)':'url(#relationArrow)'},edgeLayer);
    if(isNew){
@@ -661,14 +698,22 @@ function draw(){
   labelSpecs.sort((a,b)=>Number(b.picked)-Number(a.picked)).forEach(({x,y,theta,item,color,picked})=>{
    const title=[...item.title];
    const shown=title.length>24?title.slice(0,23).join('')+'…':item.title;
-   const w=Math.min(141,[...shown].length*5.2+5),right=Math.cos(theta)>=0;
-   const left=right?x+7:x-7-w;
-   const baseline=[-6,9,-18,20].map(n=>y+n).find(n=>!bounds.some(b=>
-    (b.x-3)<left+w&&b.x+b.w+3>left&&Math.abs(b.y-n)<12));
+   const w=Math.min(151,[...shown].length*(picked?6.1:5.4)+7),preferRight=Math.cos(theta)>=0;
+   const gap=picked?15:8;
+   const right=preferRight?x+gap+w<363:x-gap-w< -361;
+   const left=right?x+gap:x-gap-w;
+   const baseline=[-8,11,-20,25].map(n=>y+n).find(n=>!bounds.some(b=>
+    (b.x-5)<left+w&&b.x+b.w+5>left&&Math.abs(b.y-n)<15));
    if(baseline===undefined)return;
    bounds.push({x:left,y:baseline,w});
-   svgNode('text',{x:right?x+7:x-7,y:baseline,'text-anchor':right?'start':'end',
-    fill:color,class:'record-title'+(picked?' picked':'')},labels).textContent=shown;
+   if(picked){
+    const tag=svgNode('g',{class:'map-selected-label'},labels);
+    tag.style.setProperty('--pin',color);
+    svgNode('path',{d:'M'+(x+(right?9:-9))+' '+(y-2)+' L'+(right?left:left+w)+' '+(baseline-4),class:'map-label-leader'},tag);
+    svgNode('rect',{x:left-5,y:baseline-13,width:w+10,height:20,rx:4,class:'map-label-plaque'},tag);
+    svgNode('text',{x:left+2,y:baseline+1,class:'record-title picked'},tag).textContent=shown;
+   }else svgNode('text',{x:right?x+gap:x-gap,y:baseline,'text-anchor':right?'start':'end',
+    fill:color,class:'record-title'},labels).textContent=shown;
   });
  }
  chatRoutes=svgNode('g',{class:'brain-route-layer','pointer-events':'none','aria-hidden':'true'},g);paintChatRoutes();
@@ -676,6 +721,8 @@ function draw(){
  svgNode('circle',{r:65,class:'core-aura'},core);
  svgNode('circle',{r:53,fill:'transparent','pointer-events':'all'},core);
  svgNode('circle',{r:39,fill:'none',stroke:'#f9e3ae','stroke-opacity':'.24','stroke-dasharray':'1 6'},core);
+ svgNode('path',{d:'M-42 0h16 M26 0h16 M0 -41v15 M-15 -15l-6 -6 M15 -15l6 -6 M-15 15l-6 6 M15 15l6 6',
+  class:'core-diffraction','pointer-events':'none'},core);
  svgNode('path',{d:'M0 -28 Q3 -3 28 0 Q3 3 0 28 Q-3 3 -28 0 Q-3 -3 0 -28Z',class:'constellation-core-light'},core);
  svgNode('circle',{r:5.8,fill:'#fffbe8'},core);
  const work=svgNode('g',{class:'core-work','aria-hidden':'true','pointer-events':'none'},core);
