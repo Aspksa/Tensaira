@@ -40,7 +40,10 @@ class Flow(unittest.TestCase):
     def test_seed_save_reject_foreign_origin_and_restart(self):
         with tempfile.TemporaryDirectory() as data:
             with run_server(data) as url:
-                with urlopen(url, timeout=5) as res:
+                page = Request(url, headers={"If-Modified-Since": "Fri, 01 Jan 2100 00:00:00 GMT"})
+                with urlopen(page, timeout=5) as res:
+                    self.assertEqual(res.status, 200)
+                    self.assertEqual(res.headers["Cache-Control"], "no-store")
                     self.assertIn(b"tensaira", res.read().lower())
                 rows = request(url + "/api/entries")[1]
                 self.assertEqual(len(rows), 36)

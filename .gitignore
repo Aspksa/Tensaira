@@ -5,3 +5,6 @@ __pycache__/
 
 .env
 .env.*
+
+.tensaira-build.lock
+.tensaira-build-*/

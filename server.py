@@ -152,6 +152,19 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.json(200, [dict(row) for row in c.execute("SELECT * FROM messages ORDER BY id")])
         if path.startswith("/api/"):
             return self.json(404, {"error": "Маршрут не найден."})
+        if path in ("/", "/index.html"):
+            # Never keep an old HTML entry page after installing a new bundle.
+            try:
+                page = (DIST / "index.html").read_bytes()
+            except OSError:
+                return self.send_error(404)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(page)))
+            self.end_headers()
+            self.wfile.write(page)
+            return
         return super().do_GET()
 
     def do_POST(self):
@@ -381,12 +394,12 @@ def ready(url, should_open):
         webbrowser.open(url)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--open", action="store_true")
     parser.add_argument("--cloud", action="store_true", help="enter Cloud.ru key for this session")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not (1024 <= args.port <= 65516):
         parser.error("port must be 1024–65516")
     if not (DIST / "index.html").is_file():
