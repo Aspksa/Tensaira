@@ -143,3 +143,23 @@
  #cloudSettings{padding:13px}.settings-card{padding:9px}.settings-tag{font-size:.51rem}
  .workspace .messages{max-height:47vh;min-height:130px}
 }
+
+/* Real counts, source aggregates and directed document relationships. */
+.sector-count{font:650 8.5px ui-monospace,monospace;paint-order:stroke;stroke:#0e1019;stroke-width:2px;opacity:.85}
+.record-dim{opacity:.23}
+.atlas-cluster{cursor:pointer}
+.cluster-disc{fill:#151a26;stroke:var(--sector);stroke-width:1.1}
+.cluster-count{fill:var(--sector);font:700 8.5px ui-monospace,monospace;pointer-events:none}
+.atlas-cluster:hover,.atlas-cluster:focus-visible,.point.related,.orbit-pin.related{filter:drop-shadow(0 0 4px var(--sector))}
+.atlas-relation{fill:none;stroke:#93e8d0;stroke-width:1.8;opacity:.84;vector-effect:non-scaling-stroke}
+.atlas-relation.is-incoming{stroke-dasharray:4 4;opacity:.72}
+.relations{margin:11px 0}
+.relations h4{margin:0 0 5px;color:#e3c18b;font-size:.81rem}
+.relations-list{display:grid;gap:3px;max-height:215px;overflow:auto}
+.relations-list button{text-align:left;border:0;background:#98b3db08;padding:6px 8px;overflow-wrap:anywhere}
+.relations-list button:hover{background:#98b3db1b}
+.relations-list strong,.relations-list small{display:block;font-size:.79rem}
+.relations-list small,.relations-note,.unresolved-links{color:#b4aab7;font-size:.73rem}
+.unresolved-links{margin-top:7px;overflow-wrap:anywhere}
+.unresolved-links summary{cursor:pointer;color:#deb692}
+.unresolved-links p{margin:3px 0;font-size:.74rem;line-height:1.35}

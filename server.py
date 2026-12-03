@@ -16,6 +16,7 @@ import warnings
 import webbrowser
 
 import cloudru
+import wiki_graph
 from cloud_credentials import KeyStore
 
 ROOT = Path(__file__).resolve().parent
@@ -60,7 +61,7 @@ def init():
           entry_id INTEGER NOT NULL UNIQUE REFERENCES entries(id) ON DELETE CASCADE,
           PRIMARY KEY (source, relative_path)
         );
-        """)
+        """ + wiki_graph.SCHEMA)
         c.execute("BEGIN IMMEDIATE")
         columns = {row["name"] for row in c.execute("PRAGMA table_info(messages)")}
         if "role" not in columns:
@@ -72,6 +73,7 @@ def init():
                 (group, title, "Демонстрационная запись. Она показывает, как записи этого раздела появляются на орбите.")
                 for group in GROUPS for title in (f"{group}: первая звезда", f"{group}: заметка", f"{group}: наблюдение")
             ))
+        wiki_graph.rebuild(c)
 
 def default_model():
     with db() as c:
@@ -137,6 +139,11 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.json(200, {**state, **empty_catalog, "error": str(exc)})
         if path == "/api/status":
             return self.json(200, {"app": "tensaira", "data": str(DATA)})
+        if path == "/api/graph":
+            with db() as c:
+                c.execute("BEGIN")
+                graph = wiki_graph.read(c)
+            return self.json(200, graph)
         if path == "/api/entries":
             with db() as c:
                 rows = [dict(row) for row in c.execute("""
@@ -211,6 +218,7 @@ class Handler(SimpleHTTPRequestHandler):
             if path == "/api/entries":
                 row_id = c.execute("INSERT INTO entries(category,title,body) VALUES(?,?,?)",
                                    (category, title, body)).lastrowid
+                wiki_graph.rebuild(c)
                 row = {"id": row_id, "category": category, "title": title, "body": body, "demo": False}
             else:
                 row_id = c.execute("INSERT INTO messages(body) VALUES(?)", (body,)).lastrowid
@@ -373,6 +381,8 @@ def save_import(source, category, files):
                 c.execute("UPDATE entries SET category=?, title=?, body=? WHERE id=?",
                           (category, title, body, prior["id"]))
                 counts["updated"] += 1
+        if counts["added"] or counts["updated"]:
+            wiki_graph.rebuild(c)
     return counts
 
 

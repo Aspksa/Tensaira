@@ -1,10 +1,10 @@
 import './style.css';
+import {byCategory,buckets,densityLayout,sourceBucket,type Entry,type Edge,type Unresolved,type Graph} from './atlas-data';
 const groups = [
  ['Память','#e7b471'],['Знания','#68dbce'],['Навыки','#75a9f4'],['Опыт','#c692ed'],
  ['Личность','#63dccc'],['Документы','#8cc3e9'],['Проекты','#e9b377'],['Решения','#91cfaf'],
  ['Идеи','#9084ed'],['Задачи','#9ebbe3'],['Истории','#e5a0ad'],['Связи','#66d6ba'],
 ] as const;
-type Entry = {id:number;category:string;title:string;body:string;demo:boolean;import_source?:string|null;import_path?:string|null};
 type Message = {id:number;body:string;created_at:string;role?:'user'|'assistant';model?:string|null};
 type CloudSettings = {configured:boolean;storage:'windows'|'session';key_source:'windows'|'env'|'session'|'none';key_warning?:string|null;saved_model:string};
 type CatalogModel = {id:string;kind:string};
@@ -20,6 +20,11 @@ try{demoToggle.checked=localStorage.getItem('tensaira.hideDemo')==='true'}catch{
 let entries:Entry[]=[], messages:Message[]=[], zoom=1, selected:number|null=null, focusGroup:string|null=null;
 let noticeTimer:number|undefined;
 let panX=0,panY=0, fullMap=false;
+let groupFilter:{key:string;label:string}|null=null;
+let currentLayout=densityLayout(groups,new Map<string,Entry[]>());
+const edgesById=new Map<number,Edge[]>(),issuesById=new Map<number,Unresolved[]>();
+let graphEpoch=0,graphState:'loading'|'ready'|'error'='loading';
+const searchIndex=new WeakMap<Entry,string>();
 let camera:SVGGElement|undefined;
 const LABEL_ZOOM=1.55, MAX_ZOOM=2.35;
 const mapPane=el('mapPane'), expand=el<HTMLButtonElement>('expandMap');
@@ -60,29 +65,103 @@ function active(n:SVGElement,label:string,fn:()=>void){
 }
 const pt=(r:number,a:number)=>[r*Math.cos(a),r*Math.sin(a)] as const;
 const shownEntries=()=>entries.filter(x=>!demoToggle.checked||!x.demo);
-const visible=()=>{
+const selectedEntry=()=>selected===null?undefined:entries.find(x=>x.id===selected&&(!demoToggle.checked||!x.demo));
+function indexedText(entry:Entry){
+ const known=searchIndex.get(entry);if(known!==undefined)return known;
+ const index=(entry.title+' '+entry.body+' '+(entry.import_path||'')+' '+(entry.import_source||'')).toLocaleLowerCase('ru');
+ searchIndex.set(entry,index);return index;
+}
+const visible=(pool=shownEntries())=>{
  const q=search.value.trim().toLocaleLowerCase('ru');
- return shownEntries().filter(x=>(!category.value||x.category===category.value)
-  &&(!q||(x.title+' '+x.body+' '+(x.import_path||'')+' '+(x.import_source||'')).toLocaleLowerCase('ru').includes(q)));
+ return pool.filter(x=>(!category.value||x.category===category.value)
+  &&(!groupFilter||sourceBucket(x).key===groupFilter.key)
+  &&(!q||indexedText(x).includes(q)));
 };
+function linked(id:number){
+ const pool=new Map(shownEntries().map(x=>[x.id,x]));
+ return (edgesById.get(id)||[]).flatMap(edge=>{
+  const incoming=edge.target_id===id;
+  const item=pool.get(incoming?edge.source_id:edge.target_id);
+  return item?[{item,edge,incoming}]:[];
+ });
+}
+async function refreshGraph(){
+ const epoch=++graphEpoch;
+ try{
+  const graph=await api<Graph>('/api/graph');
+  if(epoch!==graphEpoch)return;
+  edgesById.clear();issuesById.clear();
+  for(const edge of graph.edges)for(const id of [edge.source_id,edge.target_id]){
+   const list=edgesById.get(id);if(list)list.push(edge);else edgesById.set(id,[edge]);
+  }
+  for(const issue of graph.unresolved){
+   const list=issuesById.get(issue.source_id);if(list)list.push(issue);else issuesById.set(issue.source_id,[issue]);
+  }
+  graphState='ready';
+ }catch{
+  if(epoch!==graphEpoch)return;
+  edgesById.clear();issuesById.clear();graphState='error';
+ }
+ // Preserve a direct record focus even if a background index refresh redraws.
+ const key=document.activeElement?.getAttribute('data-key');
+ render();
+ if(key&&/^(star|pin)-\d+$/.test(key))svg.querySelector<SVGElement>('[data-key="'+key+'"]')?.focus({preventScroll:true});
+}
+function selectRecord(id:number){
+ if(!entries.some(x=>x.id===id&&(!demoToggle.checked||!x.demo)))return;
+ if(!visible().some(x=>x.id===id)){
+  groupFilter=null;category.value='';search.value='';setFocusGroup(null);
+ }
+ selected=id;render();
+}
+function renderRelations(entry:Entry,parent:HTMLElement){
+ if(graphState==='loading')return;
+ if(graphState==='error'){html('p','Связи сейчас недоступны.',parent).className='relations-note';return}
+ const neighbors=linked(entry.id),issues=issuesById.get(entry.id)||[];
+ const section=html('section','',parent);section.className='relations';
+ html('h4','Связи · '+neighbors.length,section);
+ if(neighbors.length){
+  const list=html('div','',section);list.className='relations-list';
+  for(const {item,incoming} of neighbors.slice(0,60)){
+   const button=html('button','',list);button.type='button';
+   html('strong',item.title,button);
+   html('small',(incoming?'Ссылается сюда':'Упомянута в тексте')+' · '+item.category,button);
+   button.onclick=()=>{
+    selectRecord(item.id);
+    // The relationship list is redrawn; move focus to the new heading.
+    const heading=el(fullMap?'mapDetail':'detail').querySelector('h3');
+    if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true})}
+   };
+  }
+  if(neighbors.length>60)html('p','Ещё связей: '+(neighbors.length-60)+'. Уточните раздел или найдите запись поиском.',section).className='relations-note';
+ }else html('p','Подтверждённых связей нет.',section).className='relations-note';
+ if(issues.length){
+  const details=html('details','',section);details.className='unresolved-links';
+  html('summary','Не удалось связать · '+issues.length,details);
+  for(const issue of issues.slice(0,60))
+   html('p','[['+issue.title+']] · '+(issue.reason==='ambiguous'?'несколько записей с таким именем':'запись не найдена'),details);
+  if(issues.length>60)html('p','И ещё '+(issues.length-60),details);
+ }
+}
 function showImportSource(entry:Entry,parent:HTMLElement){
  if(entry.import_path)html('p',entry.import_source+' / '+entry.import_path,parent).className='import-source';
 }
 demoToggle.onchange=()=>{
  try{localStorage.setItem('tensaira.hideDemo',String(demoToggle.checked))}catch{/* optional preference */}
- if(!visible().some(entry=>entry.id===selected))selected=null;
+ if(!selectedEntry())selected=null;
  render();
 };
 function setFocusGroup(name:string|null){
  focusGroup=name;zoom=name?1.42:1;panX=0;panY=0;
 }
 function focus(name:string){
- category.value=category.value===name?'':name;
+ category.value=category.value===name&&!groupFilter?'':name;
+ groupFilter=null;
  setFocusGroup(category.value||null);selected=null;render();
 }
 function updateCamera(){
  if(!camera)return;
- const target=layout.find(group=>group.name===focusGroup);
+ const target=currentLayout.find(group=>group.name===focusGroup);
  const [cx,cy]=target?pt(112,target.a):[0,0];
  camera.style.transform='translate('+panX+'px,'+panY+'px) scale('+zoom+') translate('+(-cx)+'px,'+(-cy)+'px)';
  mapPane.classList.toggle('is-movable',zoom>1);
@@ -99,7 +178,7 @@ function setFullMap(enabled:boolean){
 }
 function renderMapDetail(){
  const panel=el('mapDetail');panel.replaceChildren();
- const item=fullMap?visible().find(x=>x.id===selected):undefined;
+ const item=fullMap?selectedEntry():undefined;
  panel.hidden=!item;
  if(!item)return;
  const top=html('div','',panel);top.className='map-detail-top';
@@ -107,17 +186,9 @@ function renderMapDetail(){
  const close=html('button','×',top);
  close.type='button';close.setAttribute('aria-label','Закрыть запись');
  close.onclick=()=>{selected=null;render();expand.focus()};
- html('h3',item.title,panel);showImportSource(item,panel);html('p',item.body,panel);
+ html('h3',item.title,panel);showImportSource(item,panel);html('p',item.body,panel);renderRelations(item,panel);
 }
 const radian=Math.PI/180;
-const widths=[30,22,32,26,52,29,25,24,39,22,22,37] as const;
-const depths=[8,6,7,5,11,8,7,5,9,6,5,7] as const;
-let bearing=-90-widths[0]/2;
-const layout=groups.map(([name,color],i)=>{
- const width=widths[i], start=bearing;
- bearing+=width;
- return {name,color,width,depth:depths[i],start:start*radian,a:(start+width/2)*radian};
-});
 const glyphs=[
  'M-3 -2C-3 -4 3 -4 3 -2V2C3 4-3 4-3 2ZM-3 -2C-3 0 3 0 3-2',
  'M-4 -3H-1L0 -2L1 -3H4V3H1L0 4L-1 3H-4ZM0 -2V4',
@@ -135,11 +206,20 @@ const glyphs=[
 const polar=(r:number,a:number)=>pt(r,a).map(v=>Math.round(v*100)/100).join(' ');
 const arc=(r:number,a:number,b:number)=>'M'+polar(r,a)+' A'+r+' '+r+' 0 0 1 '+polar(r,b);
 function draw(){
- const list=visible();
+ const sourceRows=shownEntries(),list=visible(sourceRows);
+ const focused=selectedEntry(),neighbors=focused?linked(focused.id):[];
+ const priority=new Set<number>(focused?[focused.id,...neighbors.slice(0,28).map(x=>x.item.id)]:[]);
+ const nodeRows=new Map(list.map(row=>[row.id,row]));
+ if(focused)nodeRows.set(focused.id,focused);
+ for(const {item} of neighbors.slice(0,28))nodeRows.set(item.id,item);
+ const grouped=byCategory([...nodeRows.values()]);
+ currentLayout=densityLayout(groups,byCategory(sourceRows));
  if(!camera){
   const defs=svgNode('defs');const rad=svgNode('radialGradient',{id:'halo'},defs);
   svgNode('stop',{offset:'0%','stop-color':'#bd9050','stop-opacity':'.24'},rad);
   svgNode('stop',{offset:'100%','stop-color':'#bd9050','stop-opacity':'0'},rad);
+  const arrow=svgNode('marker',{id:'relationArrow',viewBox:'0 0 8 8',refX:6,refY:4,markerWidth:6,markerHeight:6,orient:'auto-start-reverse'},defs);
+  svgNode('path',{d:'M0 0L8 4L0 8Z',fill:'#93e8d0'},arrow);
   const pivot=svgNode('g',{transform:'translate(380 331)'});
   camera=svgNode('g',{class:'map-camera'},pivot);
  }
@@ -151,68 +231,82 @@ function draw(){
   const a=i*Math.PI/60;const [x1,y1]=pt(296,a),[x2,y2]=pt(i%5===0?304:299,a);
   svgNode('line',{x1,y1,x2,y2,class:'orbit'},g);
  }
- for(const [i,{name,color,width,depth,start,a}] of layout.entries()){
-  const inGroup=list.filter(x=>x.category===name), on=(!category.value||category.value===name)&&(!search.value.trim()||!!inGroup.length);
-  const sector=svgNode('g',{class:'sector',opacity:on?1:.17,'data-width':width},g);
+ const edgeLayer=svgNode('g',{class:'atlas-edges','pointer-events':'none'},g);
+ const positions=new Map<number,readonly [number,number]>();
+ const detailZoom=zoom>=LABEL_ZOOM;
+ for(const [i,{name,color,width,start,a,count}] of currentLayout.entries()){
+  const inGroup=grouped.get(name)||[];
+  const enabled=(!category.value||category.value===name)&&(!search.value.trim()||!!inGroup.length);
+  const related=inGroup.some(row=>priority.has(row.id));
+  const activeSection=inGroup.length>0&&(enabled||related);
+  const sector=svgNode('g',{class:'sector',opacity:focused?(related?1:.2):(enabled?1:.19),
+   'data-width':width.toFixed(2),'data-count':count,'data-name':name},g);
   sector.style.setProperty('--sector',color);
-  sector.classList.toggle('sector-open',on&&category.value===name);
-  const grid=svgNode('g',{'pointer-events':'none'},sector);
-  const columns=Math.max(4,Math.round(width/3.5)), half=(width/2-3)*radian;
-  const inner=128+(i*7%5)*3, outer=inner+(depth-1)*7.6;
+  sector.classList.toggle('sector-open',enabled&&category.value===name);
+  const columns=Math.max(4,Math.min(11,Math.round(width/3.5))),half=(width/2-3)*radian;
+  const inner=126+(i*7%5)*3;
+  const dense=inGroup.length>8;
+  const room=detailZoom?30:dense?0:8;
+  const shown=inGroup.slice(0,room);
+  const added=new Set(shown.map(row=>row.id));
+  for(const item of inGroup){
+   if(!priority.has(item.id)||added.has(item.id))continue;
+   let replace=shown.length-1;
+   while(replace>=0&&priority.has(shown[replace].id))replace--;
+   if(replace>=0){added.delete(shown[replace].id);shown[replace]=item}
+   else shown.push(item);
+   added.add(item.id);
+  }
+  const hidden=inGroup.filter(row=>!added.has(row.id));
+  const aggregate=buckets(hidden);
+  const outer=Math.min(208,inner+Math.max(2,Math.ceil(shown.length/columns))*12+(aggregate.length?15:0));
   const first=start+1.6*radian,last=start+(width-1.6)*radian;
-  if(on){
-   const outline=arc(outer+14,first,last)+' L'+polar(inner-8,last)
+  if(activeSection){
+   const outline=arc(outer+12,first,last)+' L'+polar(inner-8,last)
     +' A'+(inner-8)+' '+(inner-8)+' 0 0 0 '+polar(inner-8,first)+' Z';
    svgNode('path',{d:outline,fill:'transparent',class:'sector-hit'},sector);
    sector.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch')sector.classList.add('sector-hover')});
    sector.addEventListener('pointerleave',()=>sector.classList.remove('sector-hover'));
   }
-  const cell=(col:number,row:number)=>[inner+row*7.6,a-half+2*half*(col+.5)/columns] as const;
+  const grid=svgNode('g',{'pointer-events':'none',opacity:count?1:.37},sector);
   svgNode('path',{d:arc(outer+7,start+2*radian,start+(width-2)*radian),class:'sector-arc'},grid);
-  svgNode('path',{d:'M'+polar(95,a)+' L'+polar(inner-8,a),class:'sector-spoke'},grid);
-  for(let row=0;row<depth;row++)for(let col=0;col<columns;col++){
-   const [x,y]=pt(...cell(col,row));
-   svgNode('circle',{cx:x,cy:y,r:1.55+(row+col)%3*.2,fill:color,opacity:.22+(row*7+col*3)%9*.035},grid);
-  }
-  const slots=Math.min(columns-1,Math.floor(width/4.5));
-  // Keep the map a sample, but leave all matching records available in the results list.
-  const limit=zoom>=LABEL_ZOOM||search.value?slots*2:slots;
-  const shown=inGroup.slice(0,limit);
-  const chosen=inGroup.find(item=>item.id===selected);
-  if(chosen&&!shown.some(item=>item.id===chosen.id))shown.splice(Math.max(0,limit-1),1,chosen);
+  if(inGroup.length)svgNode('path',{d:'M'+polar(95,a)+' L'+polar(inner-8,a),class:'sector-spoke'},grid);
   const routes=svgNode('g',{'pointer-events':'none'},sector);
   const records=svgNode('g',{},sector);
-  if(on) shown.forEach((item,j)=>{
-   const row=(j*3+Math.floor(j/slots)*2+i)%depth;
-   const col=(j%slots+Math.floor((columns-slots)/2))%columns;
-   const [r,theta]=cell(col,row),[x,y]=pt(r,theta);
-   const pinAngle=a+((j%slots+.5)/slots-.5)*(width-3)*radian;
-   const pinR=j>=slots?292:267+(j%3===0?4:0);
-   const [px,py]=pt(pinR,pinAngle);
+  const pins=Math.min(shown.length,Math.max(3,Math.floor(width/4.7)),8);
+  if(activeSection)shown.forEach((item,j)=>{
+   const row=Math.floor(j/columns),col=j%columns,across=Math.min(columns,shown.length-row*columns);
+   const r=inner+row*13+(col%2)*5;
+   const theta=a-half+2*half*(col+.5)/across,[x,y]=pt(r,theta);
+   const pinAngle=a+((j+.5)/pins-.5)*(width-3)*radian;
+   const pinR=266+(j%3)*6,[px,py]=pt(pinR,pinAngle);
+   const pinned=j<pins;
    const d='M'+polar(71,a+(theta-a)*.64)+' Q'+polar(r*.8,theta)+' '+polar(r,theta)
-    +' C'+polar(r+30,theta)+' '+polar(pinR-30,pinAngle)+' '+polar(pinR,pinAngle);
-   const picked=item.id===selected;
-   if(zoom>=LABEL_ZOOM&&(!focusGroup||focusGroup===name))
+    +(pinned?' C'+polar(r+30,theta)+' '+polar(pinR-30,pinAngle)+' '+polar(pinR,pinAngle):'');
+   const picked=item.id===selected,isRelated=!!focused&&priority.has(item.id)&&!picked,dim=!!focused&&!priority.has(item.id);
+   positions.set(item.id,[x,y]);
+   if(detailZoom&&(!focused||picked||isRelated)&&(!focusGroup||focusGroup===name||isRelated))
     labelSpecs.push({x,y,theta,item,color,picked});
-   const line=svgNode('path',{d,class:'record-link'+(picked?' picked':'')},routes);
-   if(picked&&!motionOff.matches){
+   const line=svgNode('path',{d,class:'record-link'+(dim?' record-dim':'')+(picked?' picked':'')},routes);
+   if(picked&&!motionOff.matches&&!neighbors.length){
     const pulse=svgNode('circle',{r:2.2,fill:color,class:'signal'},routes);
     svgNode('animateMotion',{path:d,dur:'2.8s',repeatCount:'indefinite'},pulse);
    }
-   for(const kind of ['star','pin'] as const){
-    const node=svgNode('g',{class:(kind==='star'?'point':'orbit-pin')+(picked?' picked':''),
+   for(const kind of (pinned?['star','pin']:['star'])){
+    const node=svgNode('g',{class:(kind==='star'?'point':'orbit-pin')+(dim?' record-dim':'')+(picked?' picked':'')+(isRelated?' related':''),
      transform:'translate('+(kind==='star'?x+' '+y:px+' '+py)+')','data-key':kind+'-'+item.id},records);
     if(kind==='star'){
-     svgNode('circle',{r:7,fill:'transparent'},node);
-     svgNode('circle',{r:picked?4.4:3.05,class:'star-fill'},node);
+     svgNode('circle',{r:8,fill:'transparent'},node);
+     svgNode('circle',{r:picked?5.4:isRelated?4.1:3.3,class:'star-fill'},node);
     }else{
      svgNode('circle',{r:8.6,class:'pin-ring'},node);
      svgNode('path',{d:glyphs[i],class:'pin-glyph'},node);
     }
     svgNode('title',{},node).textContent=item.title;
     active(node,(kind==='pin'?'На орбите: ':'')+item.title,()=>{
-     const key=node.getAttribute('data-key');selected=item.id;render();
-     svg.querySelector<SVGElement>('[data-key="'+key+'"]')?.focus({preventScroll:true});
+     const key=node.getAttribute('data-key');selectRecord(item.id);
+     (svg.querySelector<SVGElement>('[data-key="'+key+'"]')||svg.querySelector<SVGElement>('[data-key="star-'+item.id+'"]'))
+      ?.focus({preventScroll:true});
     });
     node.addEventListener('pointerenter',()=>line.classList.add('hot'));
     node.addEventListener('focus',()=>line.classList.add('hot'));
@@ -220,15 +314,59 @@ function draw(){
     node.addEventListener('blur',()=>line.classList.remove('hot'));
    }
   });
-  const control=svgNode('g',{class:'orbit-label',transform:'translate('+polar(234,a)+')'},sector);
-  svgNode('rect',{x:-36,y:-11,width:72,height:22,rx:4,fill:'transparent'},control);
-  svgNode('text',{x:0,y:3,fill:color,'text-anchor':'middle',class:'label'},control).textContent=name.toUpperCase();
+  if(activeSection)aggregate.forEach((bucket,j)=>{
+   const theta=a-half+2*half*(j+.5)/aggregate.length;
+   const radius=shown.length?Math.min(215,outer+7):(155+(j%2)*26);
+   const node=svgNode('g',{class:'atlas-cluster'+(focused?' record-dim':''),transform:'translate('+polar(radius,theta)+')',
+    'data-records':bucket.items.length},records);
+   const size=Math.max(10,Math.min(16,7+Math.log2(bucket.items.length+1)));
+   svgNode('circle',{r:size,class:'cluster-disc'},node);
+   svgNode('text',{x:0,y:3,'text-anchor':'middle',class:'cluster-count'},node).textContent=String(bucket.items.length);
+   const n=bucket.items.length,last=n%10,teens=n%100>=11&&n%100<=14;
+   const label=bucket.label+' · '+n+' '+(!teens&&last===1?'запись':!teens&&last>=2&&last<=4?'записи':'записей');
+   svgNode('title',{},node).textContent=label;
+   active(node,label,()=>{
+    category.value=name;setFocusGroup(name);zoom=1.68;
+    groupFilter=bucket.key==='more'||detailZoom?null:{key:bucket.key,label:bucket.label};
+    selected=null;render();
+    const heading=el('detail').querySelector('h3');
+    if(!fullMap&&heading){heading.tabIndex=-1;heading.focus({preventScroll:true})}
+    else svg.querySelector<SVGElement>('[data-sector="'+name+'"]')?.focus({preventScroll:true});
+   });
+  });
+  const control=svgNode('g',{class:'orbit-label',transform:'translate('+polar(239,a)+')'},sector);
+  svgNode('rect',{x:-42,y:-12,width:84,height:27,rx:4,fill:'transparent'},control);
+  svgNode('text',{x:0,y:1,fill:color,'text-anchor':'middle',class:'label'},control).textContent=name.toUpperCase();
+  svgNode('text',{x:0,y:13,fill:color,'text-anchor':'middle',class:'sector-count'},control).textContent=String(count);
   control.setAttribute('data-sector',name);
   control.addEventListener('focus',()=>sector.classList.add('sector-focus'));
   control.addEventListener('blur',()=>sector.classList.remove('sector-focus'));
   active(control,'Раздел '+name,()=>{
    focus(name);svg.querySelector<SVGElement>('[data-sector="'+name+'"]')?.focus({preventScroll:true});
   });
+ }
+ // Actual inter-record links are only shown in focus mode; they are not spokes.
+ if(focused){
+  const drawn=new Set<number>();
+  for(const {item,edge} of neighbors){
+   if(drawn.has(item.id))continue;
+   const start=positions.get(edge.source_id),end=positions.get(edge.target_id);
+   if(!start||!end)continue;
+   drawn.add(item.id);
+   const dx=end[0]-start[0],dy=end[1]-start[1],distance=Math.hypot(dx,dy);
+   if(distance<1)continue;
+   const len=Math.min(9,distance*.25),ux=dx/distance,uy=dy/distance;
+   const mx=(start[0]+end[0])*.5,my=(start[1]+end[1])*.5;
+   // Bow long chords away from the core so record links don't resemble spokes.
+   const outward=mx*(-uy)+my*ux;
+   const bend=Math.min(182,Math.max(Math.min(94,distance*.31),2.04*(88-Math.abs(outward))))*(outward<0?-1:1);
+   const cx=mx-uy*bend,cy=my+ux*bend;
+   const both=neighbors.some(other=>other.item.id===item.id&&other.edge.source_id!==edge.source_id);
+   const line=svgNode('path',{d:'M'+(start[0]+ux*len)+' '+(start[1]+uy*len)+' Q'+cx+' '+cy+' '+(end[0]-ux*len)+' '+(end[1]-uy*len),
+    class:'atlas-relation'+(edge.target_id===focused.id?' is-incoming':''),
+    'marker-end':'url(#relationArrow)'},edgeLayer);
+   if(both)line.setAttribute('marker-start','url(#relationArrow)');
+  }
  }
  // At close zoom, reserve space for each chosen title so labels do not pile up.
  if(labelSpecs.length){
@@ -260,25 +398,34 @@ function draw(){
  svgNode('text',{x:0,y:37,'text-anchor':'middle',class:'core-label'},core).textContent=coreCaption[cloudPhase];
  active(core,'Ядро: общий вид',()=>{reset();svg.querySelector<SVGElement>('.core')?.focus({preventScroll:true})});
  el('counts').textContent=list.length+' / '+shownEntries().length+' записей';
- el('mode').textContent=zoom===1?'ОБЩИЙ ВИД':Math.round(zoom*100)+'%'+(zoom>=LABEL_ZOOM?' · НАЗВАНИЯ':'');
+ el('mode').textContent=focused?'ФОКУС · СВЯЗИ: '+neighbors.length:
+  zoom===1?'ОБЩИЙ ВИД':Math.round(zoom*100)+'%'+(zoom>=LABEL_ZOOM?' · НАЗВАНИЯ':'');
 }
 function render(){
  draw();renderMapDetail();const detail=el('detail');detail.replaceChildren();detail.hidden=false;
- const entry=visible().find(x=>x.id===selected);
+ const entry=selectedEntry();
  if(entry){
   html('div',(entry.demo?'ПРИМЕР • ':'')+entry.category.toUpperCase(),detail).className='eyebrow';
-  html('h3',entry.title,detail);showImportSource(entry,detail);html('p',entry.body,detail);
-  const back=html('button','Назад к списку',detail);back.type='button';back.onclick=()=>{category.value=entry.category;setFocusGroup(entry.category);selected=null;render()};return;
+  html('h3',entry.title,detail);showImportSource(entry,detail);html('p',entry.body,detail);renderRelations(entry,detail);
+  const back=html('button','Назад к списку',detail);back.type='button';back.onclick=()=>{groupFilter=null;category.value=entry.category;setFocusGroup(entry.category);selected=null;render()};return;
  }
  if(category.value||search.value.trim()){
-  const list=visible();html('h3',category.value||'Результаты поиска',detail);
+  const list=visible();html('h3',groupFilter?.label||category.value||'Результаты поиска',detail);
   if(!list.length)html('p','Записей не найдено.',detail);
   const result=html('div','',detail);result.className='results';
-  list.forEach(x=>{const b=html('button',x.title,result);b.type='button';b.onclick=()=>{selected=x.id;render()}});return;
+  let shown=0;
+  const next=()=>{
+   for(const x of list.slice(shown,shown+60)){
+    const b=html('button',x.title,result);b.type='button';b.onclick=()=>selectRecord(x.id);
+   }
+   shown+=60;
+   more.hidden=shown>=list.length;
+  };
+  const more=html('button','Показать ещё',detail);more.type='button';more.onclick=next;next();return;
  }
  detail.hidden=true;
 }
-function reset(){setFocusGroup(null);category.value='';search.value='';selected=null;render()}
+function reset(){setFocusGroup(null);groupFilter=null;category.value='';search.value='';selected=null;render()}
 function zoomBy(amount:number){
  zoom=Math.max(.85,Math.min(MAX_ZOOM,Math.round((zoom+amount)*100)/100));
  if(zoom<=1){panX=0;panY=0}
@@ -326,14 +473,14 @@ category.add(new Option('Все разделы',''));for(const [name,color] of g
  category.add(new Option(name,name));el<HTMLSelectElement>('entryCategory').add(new Option(name,name));el<HTMLSelectElement>('importCategory').add(new Option(name,name));
  const button=html('button',name,el('legend'));button.type='button';button.style.setProperty('--swatch',color);button.onclick=()=>focus(name);
 }
-search.oninput=()=>{selected=null;render()};category.onchange=()=>{selected=null;setFocusGroup(category.value||null);render()};
+search.oninput=()=>{selected=null;render()};category.onchange=()=>{selected=null;groupFilter=null;setFocusGroup(category.value||null);render()};
 el('in').onclick=()=>zoomBy(.15);el('out').onclick=()=>zoomBy(-.15);el('reset').onclick=reset;
 svg.addEventListener('wheel',e=>{if(!e.ctrlKey&&!e.metaKey&&!fullMap)return;e.preventDefault();zoomBy(e.deltaY<0?.12:-.12)},{passive:false});
 el('new').onclick=()=>{el<HTMLSelectElement>('entryCategory').value=category.value||groups[0][0];dialog.showModal()};
 el('closeDialog').onclick=()=>dialog.close();
 form.onsubmit=async e=>{
  e.preventDefault();const button=form.querySelector<HTMLButtonElement>('[type=submit]')!;button.disabled=true;
- try{const item=await api<Entry>('/api/entries',Object.fromEntries(new FormData(form)));entries.push(item);dialog.close();form.reset();search.value='';category.value=item.category;setFocusGroup(item.category);selected=item.id;render();notice('Запись сохранена в SQLite')}
+ try{const item=await api<Entry>('/api/entries',Object.fromEntries(new FormData(form)));entries.push(item);dialog.close();form.reset();search.value='';groupFilter=null;category.value=item.category;setFocusGroup(item.category);selected=item.id;render();void refreshGraph();notice('Запись сохранена в SQLite')}
  catch(err){notice((err as Error).message)}finally{button.disabled=false}
 };
 function setCloudPhase(phase:CloudPhase){
@@ -611,13 +758,13 @@ importForm.onsubmit=async e=>{
   importStatus.textContent=summary+(unreadable.length?
    '. Не прочитаны (лимит или не UTF‑8): '+unreadable.slice(0,3).join(', ')+(unreadable.length>3?' и ещё '+(unreadable.length-3):''):'');
   try{
-   entries=await api<Entry[]>('/api/entries');search.value='';category.value=section;setFocusGroup(section);selected=null;render();
+   entries=await api<Entry[]>('/api/entries');search.value='';groupFilter=null;category.value=section;setFocusGroup(section);selected=null;render();void refreshGraph();
   }catch{importStatus.textContent+=' · Записи сохранены. Обновите страницу для просмотра.'}
  }catch(err){importStatus.textContent=(err as Error).message}
  finally{importing=false;importFields.disabled=false;importSubmit.disabled=false;importClose.disabled=false}
 };
 render();renderChat();updateChatControls();
-api<Entry[]>('/api/entries').then(rows=>{entries=rows;render()}).catch(e=>{notice(e.message);el('counts').textContent='База недоступна'});
+api<Entry[]>('/api/entries').then(rows=>{entries=rows;render();void refreshGraph()}).catch(e=>{notice(e.message);el('counts').textContent='База недоступна'});
 api<Message[]>('/api/messages').then(rows=>{
  messages=rows;renderChat();initialHistoryReady=true;updateChatControls();
 }).catch(e=>notice(e.message));
