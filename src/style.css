@@ -78,3 +78,16 @@
 .map[data-cloud-phase=error] .core-aura{stroke:#ed9b96}
 @media(min-width:821px) and (max-width:1100px){#chat{flex-wrap:wrap}}
 @media(max-width:375px){#chat{flex-wrap:wrap}}
+
+.top-actions{display:flex;align-items:center;gap:12px}
+#openCloudSettings{font-size:.82rem;white-space:nowrap}
+#cloudSettings{width:min(500px,calc(100% - 24px))}
+.settings-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
+.settings-head h2{font-size:clamp(1.35rem,5vw,2rem);margin:0}
+.settings-head button{font-size:1.15rem;line-height:1;padding:5px 9px}
+#cloudSettings form{margin-top:14px;border-top:1px solid var(--line);padding-top:12px;gap:8px}
+#cloudSettings form label{display:block}
+.settings-state,.settings-note,#settingsResult{font-size:.86rem}
+.settings-note{margin-top:12px}
+#settingsResult{color:var(--gold);min-height:1.55em}
+@media(max-width:405px){.top-actions{gap:5px}.top .status{font-size:0}.top .status i{margin:0 4px 0 0}}

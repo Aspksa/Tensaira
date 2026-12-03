@@ -16,6 +16,7 @@ TOKEN_LIMIT = 1200
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}\Z")
 _CACHE = (0.0, ())
 _LOCK = threading.Lock()
+_RUNTIME_KEY = None
 
 
 class CloudError(Exception):
@@ -30,12 +31,25 @@ class NoRedirect(request.HTTPRedirectHandler):
 _OPENER = request.build_opener(NoRedirect())
 
 
+def active_key():
+    if _RUNTIME_KEY is not None:
+        return _RUNTIME_KEY
+    return os.environ.get("CLOUDRU_API_KEY", "").strip()
+
+
 def configured():
-    return bool(os.environ.get("CLOUDRU_API_KEY", "").strip())
+    return bool(active_key())
+
+
+def set_runtime_key(value):
+    global _RUNTIME_KEY, _CACHE
+    with _LOCK:
+        _RUNTIME_KEY = value
+        _CACHE = (0.0, ())
 
 
 def open_cloud(path, payload=None):
-    key = os.environ.get("CLOUDRU_API_KEY", "").strip()
+    key = active_key()
     if not key:
         raise CloudError("Ключ Cloud.ru не настроен.")
     headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"}

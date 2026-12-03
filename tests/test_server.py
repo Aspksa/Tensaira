@@ -13,10 +13,10 @@ from urllib.error import HTTPError
 ROOT = Path(__file__).resolve().parents[1]
 
 @contextmanager
-def run_server(data, fake_cloud=False):
+def run_server(data, fake_cloud=False, test_key=None):
     runner = ROOT / ("tests/cloud_fixture.py" if fake_cloud else "server.py")
     proc = subprocess.Popen([sys.executable, "-u", str(runner), "--port", "19415"],
-                            env=dict(os.environ, TENSAIRA_DATA=data, CLOUDRU_API_KEY="test-key" if fake_cloud else ""),
+                            env=dict(os.environ, TENSAIRA_DATA=data, CLOUDRU_API_KEY=("test-key" if fake_cloud else "") if test_key is None else test_key),
                             stdout=subprocess.PIPE,
                             text=True)
     try:
@@ -137,11 +137,54 @@ class Flow(unittest.TestCase):
 
     def test_missing_key_keeps_local_chat_without_network(self):
         with tempfile.TemporaryDirectory() as data, run_server(data) as url:
-            self.assertEqual(request(url + "/api/cloud/models"), (200, {"configured": False, "models": []}))
+            status, state = request(url + "/api/cloud/models")
+            self.assertEqual(status, 200)
+            self.assertFalse(state["configured"])
+            self.assertEqual(state["models"], [])
             with self.assertRaises(HTTPError) as err:
                 request(url + "/api/cloud/chat", {"body": "x", "model": "test/model", "allow_paid": True})
             self.assertEqual(err.exception.code, 503)
             self.assertEqual(request(url + "/api/messages")[1], [])
+
+
+    def test_save_credential_and_model_without_generation(self):
+        dummy = "dummy-credential-that-must-not-be-returned"
+        with tempfile.TemporaryDirectory() as data:
+            blob = Path(data) / "cloudru.dpapi"
+            with run_server(data, fake_cloud=True, test_key="") as url:
+                # The fake server permits a catalog lookup, but no chat request is made here.
+                path = url + "/api/cloud/settings"
+                self.assertFalse(request(path)[1]["configured"])
+                with self.assertRaises(HTTPError) as err:
+                    request(path, {"action": "save_key", "key": "spaces are invalid"})
+                self.assertEqual(err.exception.code, 400)
+                with self.assertRaises(HTTPError) as err:
+                    request(path, {"action": "save_key", "key": dummy}, {"Origin": "https://example.com"})
+                self.assertEqual(err.exception.code, 403)
+                config = request(path, {"action": "save_key", "key": dummy})[1]
+                self.assertTrue(config["configured"])
+                self.assertNotIn(dummy, repr(config))
+                self.assertEqual(config["key_source"], "windows" if os.name == "nt" else "session")
+                if os.name == "nt":
+                    self.assertTrue(blob.is_file())
+                    self.assertNotIn(dummy.encode(), blob.read_bytes())
+                else:
+                    self.assertFalse(blob.exists())
+                model = request(url + "/api/cloud/models")[1]["models"][0]
+                with self.assertRaises(HTTPError) as err:
+                    request(path, {"action": "set_model", "model": "bad/not-available"})
+                self.assertEqual(err.exception.code, 400)
+                self.assertEqual(request(path, {"action": "set_model", "model": model})[1]["saved_model"], model)
+                self.assertEqual(request(url + "/api/messages")[1], [])
+                self.assertNotIn(dummy.encode(), (Path(data) / "tensaira.sqlite3").read_bytes())
+            with run_server(data, fake_cloud=True, test_key="") as url:
+                path = url + "/api/cloud/settings"
+                state = request(path)[1]
+                self.assertEqual(state["configured"], os.name == "nt")
+                self.assertEqual(state["saved_model"], model)
+                self.assertFalse(request(path, {"action": "forget_key"})[1]["configured"])
+                self.assertEqual(request(path)[1]["saved_model"], "")
+                self.assertFalse(blob.exists())
 
 
 if __name__ == "__main__":

@@ -16,10 +16,12 @@ import warnings
 import webbrowser
 
 import cloudru
+from cloud_credentials import KeyStore
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("TENSAIRA_DATA", ROOT / "data")).resolve()
 DIST = ROOT / "dist"
+KEYS = KeyStore(DATA / "cloudru.dpapi")
 GROUPS = ("Память", "Знания", "Навыки", "Опыт", "Личность", "Документы",
           "Проекты", "Решения", "Идеи", "Задачи", "Истории", "Связи")
 IMPORT_LIMIT = 100
@@ -52,6 +54,7 @@ def init():
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS preferences (name TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS document_imports (
           source TEXT NOT NULL, relative_path TEXT NOT NULL,
           entry_id INTEGER NOT NULL UNIQUE REFERENCES entries(id) ON DELETE CASCADE,
@@ -69,6 +72,24 @@ def init():
                 (group, title, "Демонстрационная запись. Она показывает, как записи этого раздела появляются на орбите.")
                 for group in GROUPS for title in (f"{group}: первая звезда", f"{group}: заметка", f"{group}: наблюдение")
             ))
+
+def default_model():
+    with db() as c:
+        row = c.execute("SELECT value FROM preferences WHERE name='cloud_default_model'").fetchone()
+    return row["value"] if row else ""
+
+
+def save_default_model(value):
+    with db() as c:
+        c.execute("""
+            INSERT INTO preferences(name,value) VALUES ('cloud_default_model',?)
+            ON CONFLICT(name) DO UPDATE SET value=excluded.value
+        """, (value,))
+
+
+def cloud_state():
+    return {**KEYS.state(), "saved_model": default_model()}
+
 
 class LocalServer(ThreadingHTTPServer):
     def server_bind(self):
@@ -103,14 +124,16 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.trusted_host():
             return self.json(403, {"error": "Доступен только локальный адрес."})
         path = urlsplit(self.path).path
+        if path == "/api/cloud/settings":
+            return self.json(200, cloud_state())
         if path == "/api/cloud/models":
-            if not cloudru.configured():
-                return self.json(200, {"configured": False, "models": []})
+            state = cloud_state()
+            if not state["configured"]:
+                return self.json(200, {**state, "models": []})
             try:
-                models = cloudru.models()
-                return self.json(200, {"configured": True, "models": models})
+                return self.json(200, {**state, "models": cloudru.models()})
             except cloudru.CloudError as exc:
-                return self.json(200, {"configured": True, "models": [], "error": str(exc)})
+                return self.json(200, {**state, "models": [], "error": str(exc)})
         if path == "/api/status":
             return self.json(200, {"app": "tensaira", "data": str(DATA)})
         if path == "/api/entries":
@@ -136,7 +159,7 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.trusted_host() or origin not in (None, f"http://127.0.0.1:{self.server.server_port}"):
             return self.json(403, {"error": "Доступен только локальный адрес."})
         path = urlsplit(self.path).path
-        if path not in ("/api/entries", "/api/messages", "/api/import", "/api/cloud/chat"):
+        if path not in ("/api/entries", "/api/messages", "/api/import", "/api/cloud/chat", "/api/cloud/settings"):
             return self.json(404, {"error": "Маршрут не найден."})
         if self.headers.get_content_type() != "application/json":
             return self.json(415, {"error": "Ожидается JSON."})
@@ -150,6 +173,8 @@ class Handler(SimpleHTTPRequestHandler):
             value = json.loads(self.rfile.read(n))
             if not isinstance(value, dict):
                 raise ValueError()
+            if path == "/api/cloud/settings":
+                return self.update_cloud_settings(value)
             if path == "/api/cloud/chat":
                 body = clean(value.get("body"), 4000)
                 body.encode("utf-8")
@@ -177,6 +202,31 @@ class Handler(SimpleHTTPRequestHandler):
                 row_id = c.execute("INSERT INTO messages(body) VALUES(?)", (body,)).lastrowid
                 row = dict(c.execute("SELECT * FROM messages WHERE id=?", (row_id,)).fetchone())
         return self.json(201, row)
+
+    def update_cloud_settings(self, data):
+        try:
+            action = data.get("action")
+            if action == "save_key":
+                KEYS.save(data.get("key"))
+            elif action == "forget_key":
+                KEYS.forget()
+                save_default_model("")
+            elif action == "set_model":
+                model = data.get("model")
+                if not isinstance(model, str) or len(model) > 160:
+                    raise ValueError("Укажите допустимую модель.")
+                if model and model not in cloudru.models():
+                    raise ValueError("Эта модель недоступна с текущим ключом Cloud.ru.")
+                save_default_model(model)
+            else:
+                raise ValueError("Неизвестная настройка Cloud.ru.")
+        except ValueError as exc:
+            return self.json(400, {"error": str(exc)})
+        except cloudru.CloudError as exc:
+            return self.json(502, {"error": str(exc)})
+        except OSError:
+            return self.json(500, {"error": "Не удалось записать или удалить защищённый ключ на этом компьютере."})
+        return self.json(200, cloud_state())
 
     def cloud_chat(self, model, body, allow_paid):
         if allow_paid is not True:
@@ -341,6 +391,7 @@ def main():
         parser.error("port must be 1024–65516")
     if not (DIST / "index.html").is_file():
         parser.exit(1, "Frontend missing. Run npm ci and npm run build first.\n")
+    KEYS.load()
     if args.cloud and not cloudru.configured():
         if any(own_instance(port) for port in range(args.port, args.port + 20)):
             parser.exit(1, "Close the existing Tensaira window before starting a Cloud.ru session.\n")
@@ -355,7 +406,8 @@ def main():
         except (EOFError, KeyboardInterrupt):
             return
         if key:
-            os.environ["CLOUDRU_API_KEY"] = key
+            cloudru.set_runtime_key(key)
+            KEYS.source = "session"
     init()
     for port in range(args.port, args.port + 20):
         url = f"http://127.0.0.1:{port}"

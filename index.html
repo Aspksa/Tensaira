@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0a0b10"><title>Tensaira · Созвездие памяти</title></head>
-<body><header class="top"><div class="brand"><div class="mark">✦</div><div>TENSAIRA<small>СОЗВЕЗДИЕ ПАМЯТИ</small></div></div><div class="status"><i></i> ЛОКАЛЬНЫЙ РЕЖИМ</div></header>
+<body><header class="top"><div class="brand"><div class="mark">✦</div><div>TENSAIRA<small>СОЗВЕЗДИЕ ПАМЯТИ</small></div></div><div class="top-actions"><div class="status"><i></i> ЛОКАЛЬНЫЙ РЕЖИМ</div><button id="openCloudSettings" type="button" aria-haspopup="dialog">Настройки</button></div></header>
 <main><section class="atlas"><div class="eyebrow">01 / АТЛАС</div><div class="intro"><div><h1>Карта памяти</h1><p>Каждая запись — звезда. Каждая область — созвездие.</p></div><div class="atlas-actions"><button id="expandMap" type="button" aria-pressed="false">На весь экран</button><button id="importOpen" type="button">Импорт</button><button id="new" class="primary" type="button">+ Запись</button></div></div>
 <div class="filters"><label><span class="sr">Поиск по памяти</span><input id="query" type="search" placeholder="Поиск по памяти"></label><label><span class="sr">Раздел памяти</span><select id="category"></select></label><label class="demo-toggle"><input id="hideDemo" type="checkbox"> Скрыть примеры</label></div>
 <div class="map" id="mapPane"><svg id="map" viewBox="0 0 760 680" aria-label="Интерактивная круговая карта памяти"></svg><div class="zoom" aria-label="Масштаб карты"><button id="out" type="button" aria-label="Уменьшить">−</button><button id="reset" type="button" aria-label="Общий вид">◎</button><button id="in" type="button" aria-label="Приблизить">+</button></div><section id="mapDetail" class="map-detail" aria-label="Запись на карте" hidden></section><div class="maphint"><span id="counts">Загрузка…</span><span id="mode"></span></div></div>
@@ -22,5 +22,20 @@
 <label>Раздел карты<select id="importCategory"></select></label></fieldset>
 <p id="importStatus" role="status" aria-live="polite"></p>
 <div class="actions"><button id="importClose" type="button">Закрыть</button><button id="importSubmit" class="primary" type="submit" disabled>Импортировать</button></div>
-</form></dialog><div class="notice" id="notice" role="status"></div>
+</form></dialog><dialog id="cloudSettings" aria-labelledby="cloudSettingsTitle">
+<header class="settings-head"><h2 id="cloudSettingsTitle">Настройки · Cloud.ru</h2><button id="closeCloudSettings" type="button" aria-label="Закрыть настройки">×</button></header>
+<p id="keyState" class="settings-state"></p>
+<form id="keyForm" autocomplete="off">
+<label for="cloudKey">Cloud.ru Key Secret</label>
+<input id="cloudKey" type="password" maxlength="1024" placeholder="Вставьте ключ Foundation Models" required autocomplete="off" spellcheck="false">
+<div class="actions"><button id="forgetCloudKey" type="button" disabled>Удалить ключ</button><button id="saveCloudKey" type="submit" class="primary">Сохранить ключ</button></div>
+</form>
+<form id="defaultModelForm">
+<label for="defaultModelSelect">Модель по умолчанию</label>
+<select id="defaultModelSelect"><option value="">Локальные заметки</option></select>
+<div class="actions"><button id="saveDefaultModel" type="submit" disabled>Сохранить модель</button></div>
+</form>
+<p class="settings-note">Здесь загружается только список моделей. Генерация начинается при явной отправке сообщения в Cloud.ru.</p>
+<p id="settingsResult" role="status" aria-live="polite"></p>
+</dialog><div class="notice" id="notice" role="status"></div>
 <script type="module" src="/src/main.ts"></script></body></html>

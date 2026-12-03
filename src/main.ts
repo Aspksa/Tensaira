@@ -6,7 +6,8 @@ const groups = [
 ] as const;
 type Entry = {id:number;category:string;title:string;body:string;demo:boolean;import_source?:string|null;import_path?:string|null};
 type Message = {id:number;body:string;created_at:string;role?:'user'|'assistant';model?:string|null};
-type Catalog = {configured:boolean;models:string[];error?:string};
+type CloudSettings = {configured:boolean;storage:'windows'|'session';key_source:'windows'|'env'|'session'|'none';key_warning?:string|null;saved_model:string};
+type Catalog = CloudSettings & {models:string[];error?:string};
 type CloudEvent = {type:'saved'|'done';message:Message}|{type:'delta';text:string}|{type:'error';error:string};
 type CloudPhase = 'offline'|'ready'|'connecting'|'streaming'|'done'|'error'|'stopped';
 function el<T extends HTMLElement>(id:string) {return document.getElementById(id) as T}
@@ -24,6 +25,13 @@ const mapPane=el('mapPane'), expand=el<HTMLButtonElement>('expandMap');
 const chatForm=el<HTMLFormElement>('chat'), chatField=el<HTMLTextAreaElement>('message');
 const chatSubmit=el<HTMLButtonElement>('chatSubmit'), modelSelect=el<HTMLSelectElement>('modelSelect');
 const chatNote=el('chatNote');
+const settingsDialog=el<HTMLDialogElement>('cloudSettings');
+const openSettings=el<HTMLButtonElement>('openCloudSettings'), closeSettings=el<HTMLButtonElement>('closeCloudSettings');
+const keyInput=el<HTMLInputElement>('cloudKey'), keySave=el<HTMLButtonElement>('saveCloudKey');
+const keyForget=el<HTMLButtonElement>('forgetCloudKey');
+const savedModelSelect=el<HTMLSelectElement>('defaultModelSelect'), modelSave=el<HTMLButtonElement>('saveDefaultModel');
+const settingsResult=el('settingsResult');
+let cloudSettings:CloudSettings|null=null, readyCatalog=false, settingsBusy=false, catalogVersion=0;
 let cloudController:AbortController|null=null, localSending=false, initialHistoryReady=false;
 let catalogStatus='Проверяю доступные модели Cloud.ru…';
 const motionOff=window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -285,7 +293,7 @@ svg.addEventListener('pointermove',e=>{
 for(const event of ['pointerup','pointercancel','lostpointercapture'] as const)svg.addEventListener(event,finishDrag);
 expand.onclick=()=>setFullMap(!fullMap);
 document.addEventListener('keydown',e=>{
- if(e.key==='Escape'&&fullMap&&!dialog.open&&!importDialog.open){
+ if(e.key==='Escape'&&fullMap&&!dialog.open&&!importDialog.open&&!settingsDialog.open){
   e.preventDefault();setFullMap(false);expand.focus({preventScroll:true});
  }
 });
@@ -327,7 +335,7 @@ function updateChatControls(){
  chatSubmit.disabled=localSending||!initialHistoryReady;
  chatField.readOnly=busy;
  chatField.placeholder=modelSelect.value?'Написать Тэнсайре…':'Записать мысль…';
- modelSelect.disabled=busy;
+ modelSelect.disabled=busy||settingsBusy;openSettings.disabled=busy;
  chatNote.textContent=modelSelect.value
   ?'Отправка запускает платную генерацию (до 1 200 выходных токенов). В Cloud.ru уходят сообщение и недавний диалог с этой моделью. Документы и локальные заметки не отправляются.'
   :catalogStatus;
@@ -335,12 +343,94 @@ function updateChatControls(){
 modelSelect.onchange=()=>{
  setCloudPhase(modelSelect.value?'ready':'offline');updateChatControls();
 };
-api<Catalog>('/api/cloud/models').then(state=>{
- state.models.forEach(model=>modelSelect.add(new Option(model,model)));
- catalogStatus=state.error||(!state.configured?'Локальные заметки. Для чата нужен ключ Cloud.ru.':
-  state.models.length?'Cloud.ru: выберите модель для диалога.':'Для этого ключа нет доступных моделей из списка Tensaira.');
+function settingsControls(){
+ const status=el('keyState');
+ if(cloudSettings){
+  const persistent=cloudSettings.storage==='windows';
+  const state=cloudSettings.key_source==='windows'?'Ключ защищён профилем Windows.':
+   cloudSettings.key_source==='env'?'Ключ взят из переменной среды.':
+   cloudSettings.configured?'Ключ действует до закрытия приложения.':'Ключ не настроен.';
+  status.textContent=state+(persistent?'':' На этой системе ключ не сохраняется на диск.')+
+   (cloudSettings.key_warning?' '+cloudSettings.key_warning:'');
+ }else status.textContent='Проверяю состояние Cloud.ru…';
+ keyInput.disabled=settingsBusy;keySave.disabled=settingsBusy;
+ keyForget.disabled=settingsBusy||(!cloudSettings?.configured&&!cloudSettings?.key_warning);
+ modelSave.disabled=settingsBusy||!readyCatalog;
+ savedModelSelect.disabled=settingsBusy||!readyCatalog;
+ closeSettings.disabled=settingsBusy;
  updateChatControls();
-}).catch(()=>{catalogStatus='Не удалось загрузить список моделей. Локальные заметки доступны.';updateChatControls()});
+}
+function setOptions(select:HTMLSelectElement,models:string[],current:string){
+ select.replaceChildren(new Option('Локальные заметки',''));
+ models.forEach(model=>select.add(new Option(model,model)));
+ select.value=models.includes(current)?current:'';
+}
+async function loadCloudCatalog(applyDefault:boolean){
+ const version=++catalogVersion;readyCatalog=false;settingsControls();
+ try{
+  const state=await api<Catalog>('/api/cloud/models');
+  if(version!==catalogVersion)return false;
+  const preferred=applyDefault?state.saved_model:modelSelect.value;
+  cloudSettings=state;
+  setOptions(modelSelect,state.models,preferred);
+  setOptions(savedModelSelect,state.models,state.saved_model);
+  catalogStatus=state.error||(!state.configured?'Локальные заметки. Ключ можно добавить в настройках.':
+   state.models.length?'Cloud.ru: выберите модель для диалога.':'Для этого ключа нет доступных моделей из списка Tensaira.');
+  if(!state.error&&state.saved_model&&!state.models.includes(state.saved_model)&&state.configured)
+   catalogStatus+=' Сохранённая модель недоступна.';
+  readyCatalog=true;
+  setCloudPhase(modelSelect.value?'ready':'offline');return !state.error;
+ }catch{
+  if(version!==catalogVersion)return false;
+  catalogStatus='Не удалось загрузить список моделей. Локальные заметки доступны.';
+  setOptions(modelSelect,[],'');setOptions(savedModelSelect,[],'');setCloudPhase('offline');
+  return false;
+ }finally{if(version===catalogVersion)settingsControls()}
+}
+openSettings.onclick=()=>{
+ keyInput.value='';settingsResult.textContent='';
+ if(cloudSettings&&!readyCatalog)settingsResult.textContent=catalogStatus;
+ settingsControls();settingsDialog.showModal();
+};
+closeSettings.onclick=()=>{if(!settingsBusy)settingsDialog.close()};
+settingsDialog.addEventListener('cancel',e=>{if(settingsBusy)e.preventDefault()});
+settingsDialog.addEventListener('close',()=>{keyInput.value=''});
+async function saveCloudSettings(payload:Record<string,string>,onSuccess:(state:CloudSettings)=>Promise<void>|void){
+ if(settingsBusy||cloudController||localSending)return;
+ settingsBusy=true;++catalogVersion;settingsResult.textContent='Сохраняю…';settingsControls();
+ try{
+  const state=await api<CloudSettings>('/api/cloud/settings',payload);
+  cloudSettings=state;
+  await onSuccess(state);
+ }catch(err){
+  settingsResult.textContent=(err as Error).message;
+ }finally{settingsBusy=false;settingsControls()}
+}
+el<HTMLFormElement>('keyForm').onsubmit=e=>{
+ e.preventDefault();
+ const key=keyInput.value.trim();if(!key)return;
+ void saveCloudSettings({action:'save_key',key},async state=>{
+  keyInput.value='';
+  const refreshed=await loadCloudCatalog(true);
+  const saved=state.key_source==='windows'?'Ключ сохранён для текущего пользователя Windows.':'Ключ сохранён на текущий запуск.';
+  settingsResult.textContent=refreshed?saved:saved+' '+catalogStatus;
+ });
+};
+keyForget.onclick=()=>{
+ if(!window.confirm('Удалить сохранённый ключ и перейти к локальным заметкам?'))return;
+ void saveCloudSettings({action:'forget_key'},async()=>{
+  keyInput.value='';await loadCloudCatalog(true);
+  settingsResult.textContent='Ключ отключён. История чата сохранена.';
+ });
+};
+el<HTMLFormElement>('defaultModelForm').onsubmit=e=>{
+ e.preventDefault();
+ void saveCloudSettings({action:'set_model',model:savedModelSelect.value},state=>{
+  modelSelect.value=state.saved_model;setCloudPhase(modelSelect.value?'ready':'offline');
+  settingsResult.textContent='Модель по умолчанию сохранена.';
+ });
+};
+void loadCloudCatalog(true);
 function rememberMessage(message:Message){
  if(!messages.some(row=>row.id===message.id))messages.push(message);
 }
