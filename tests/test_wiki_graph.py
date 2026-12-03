@@ -1,4 +1,5 @@
 """Integration tests for the local memory graph, with no Cloud.ru calls."""
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -30,7 +31,7 @@ class WikiGraphFlow(unittest.TestCase):
     def test_existing_database_is_backfilled_at_startup(self):
         with tempfile.TemporaryDirectory() as data:
             database = Path(data) / "tensaira.sqlite3"
-            with sqlite3.connect(database) as conn:
+            with closing(sqlite3.connect(database)) as conn, conn:
                 conn.executescript("""
                     CREATE TABLE entries (
                       id INTEGER PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL,
@@ -41,7 +42,7 @@ class WikiGraphFlow(unittest.TestCase):
                 """)
             with run_server(data) as url:
                 self.assertEqual(graph(url), {"edges": [edge(12, 98)], "unresolved": []})
-            with sqlite3.connect(database) as conn:
+            with closing(sqlite3.connect(database)) as conn:
                 self.assertEqual(conn.execute("SELECT * FROM wiki_edges").fetchall(), [(12, 98)])
 
     def test_late_target_ambiguity_and_reference_syntax(self):
