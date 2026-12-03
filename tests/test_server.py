@@ -72,17 +72,21 @@ class Flow(unittest.TestCase):
                                {"path": "часть 2/сцена.md", "body": "## Продолжение\n"},
                                {"path": "notes.TXT", "body": ""}]}
             with run_server(data) as url:
-                self.assertEqual(request(url + "/api/import", first), (200, {"added": 3, "updated": 0, "unchanged": 0}))
+                def import_counts(payload):
+                    status, result = request(url + "/api/import", payload)
+                    self.assertEqual(status, 200)
+                    return {key: result[key] for key in ("added", "updated", "unchanged")}
+                self.assertEqual(import_counts(first), {"added": 3, "updated": 0, "unchanged": 0})
                 rows = request(url + "/api/entries")[1]
                 self.assertEqual(len(rows), 39)
                 imported = {row["import_path"]: row for row in rows if row["import_source"] == "Роман"}
                 original_id = imported["часть 1/сцена.md"]["id"]
                 self.assertEqual(imported["часть 1/сцена.md"]["body"], "## Начало\nПривет.\n")
-                self.assertEqual(request(url + "/api/import", first)[1], {"added": 0, "updated": 0, "unchanged": 3})
+                self.assertEqual(import_counts(first), {"added": 0, "updated": 0, "unchanged": 3})
                 first["files"][0]["body"] = "Новая версия\n"
-                self.assertEqual(request(url + "/api/import", first)[1], {"added": 0, "updated": 1, "unchanged": 2})
+                self.assertEqual(import_counts(first), {"added": 0, "updated": 1, "unchanged": 2})
                 second = dict(first, source="Другой роман", files=first["files"][:1])
-                self.assertEqual(request(url + "/api/import", second)[1], {"added": 1, "updated": 0, "unchanged": 0})
+                self.assertEqual(import_counts(second), {"added": 1, "updated": 0, "unchanged": 0})
             with run_server(data) as url:
                 rows = request(url + "/api/entries")[1]
                 self.assertEqual(len(rows), 40)

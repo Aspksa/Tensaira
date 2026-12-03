@@ -163,3 +163,30 @@
 .unresolved-links{margin-top:7px;overflow-wrap:anywhere}
 .unresolved-links summary{cursor:pointer;color:#deb692}
 .unresolved-links p{margin:3px 0;font-size:.74rem;line-height:1.35}
+
+/* Local memory provenance, separate from the Cloud.ru reply state. */
+#memorySearch{display:flex;flex:1 1 215px;min-width:0;gap:6px}
+#memorySearch input{min-width:0}
+#memorySearch button{color:var(--gold);white-space:nowrap}
+.memory-trace{margin:8px 0 0;padding:0 4px;min-width:0;overflow-wrap:anywhere}
+.memory-trace summary{color:var(--gold);font-size:.84rem;cursor:pointer;width:fit-content;padding:6px 0}
+.trace-body{max-height:215px;overflow:auto;display:flex;flex-wrap:wrap;gap:4px 8px;padding:2px 6px 5px 0;align-items:center}
+.trace-step{display:grid;grid-template-columns:4.1em minmax(0,1fr);align-items:baseline;gap:5px;width:100%;font-size:.78rem}
+.trace-step span,.trace-route span{color:var(--gold)}
+.trace-body p{margin:0;line-height:1.45}
+.trace-route{display:flex;align-items:center;gap:6px;max-width:100%;flex-wrap:wrap;font-size:.74rem;min-height:26px}
+.trace-body button,.unresolved-links button{font-size:.75rem;color:#ffe1ac;background:none;border:0;text-decoration:underline;text-underline-offset:3px;padding:4px;overflow-wrap:anywhere;text-align:left;max-width:100%}
+.unresolved-links button{display:block}
+.trace-body .trace-local{width:100%;font-size:.71rem;margin-top:3px}
+.atlas-expanded .trace-body{max-height:min(23dvh,180px)}
+.trace-halo{fill:none;stroke:#ffcf7e;stroke-width:1.5;pointer-events:none;vector-effect:non-scaling-stroke}
+.trace-halo.pulse-once,.memory-tracing .core-aura{animation:memory-beacon 1.65s ease-out}
+.memory-tracing .core-aura{transform-origin:0 0;stroke:#ffcf7e}
+.trace-particle{fill:#fff1cf;pointer-events:none}
+.atlas-relation.trace-new{stroke:#ffcf7e;stroke-dasharray:none;opacity:1}
+.trace-search-route{fill:none;stroke:#ffcf7e;stroke-width:1;stroke-dasharray:3 7;opacity:0;animation:memory-scan 1.4s ease-out;pointer-events:none}
+@keyframes memory-beacon{0%,100%{opacity:1;transform:scale(1)}45%{opacity:.55;transform:scale(1.38)}}
+@keyframes memory-scan{0%,100%{opacity:0}35%{opacity:.78}}
+@media(prefers-reduced-motion:reduce){.trace-halo.pulse-once,.memory-tracing .core-aura,.trace-search-route{animation:none}}
+.trace-touched{width:100%;font-size:.75rem;color:var(--muted)}
+.trace-route small{color:var(--muted)}

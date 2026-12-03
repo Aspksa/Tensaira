@@ -4,6 +4,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from urllib.error import HTTPError
 
 from test_server import request, run_server
 
@@ -97,3 +98,36 @@ class WikiGraphFlow(unittest.TestCase):
             payload["files"][0]["body"] = "Удалена последняя ссылка"
             self.assertEqual(request(url + "/api/import", payload)[1]["updated"], 1)
             self.assertEqual(graph(url), {"edges": [], "unresolved": []})
+
+    def test_trace_records_actual_change_and_manual_choice_survives_restart(self):
+        with tempfile.TemporaryDirectory() as data:
+            with run_server(data) as url:
+                item = request(url + "/api/entries", {
+                    "title": "Источник", "body": "[[Имя]]", "category": "Идеи",
+                })[1]
+                source = item["id"]
+                self.assertEqual(item["trace"]["added_count"], 0)
+                imported = {"source": "Архив", "category": "Документы",
+                            "files": [{"path": "папка/Имя.md", "body": "первый"}]}
+                first_import = request(url + "/api/import", imported)[1]
+                target = first_import["changed_ids"][0]
+                self.assertEqual(first_import["trace"]["added"], [edge(source, target)])
+                same = request(url + "/api/import", imported)[1]
+                self.assertEqual((same["changed_ids"], same["trace"]["added_count"]), ([], 0))
+                duplicate = request(url + "/api/entries", {
+                    "title": "ИМЯ", "body": "второй", "category": "Идеи",
+                })[1]
+                self.assertEqual(duplicate["trace"]["removed"], [edge(source, target)])
+                status, choices = request(url + "/api/graph?choices=1")
+                self.assertEqual(status, 200)
+                self.assertEqual(choices["unresolved"][0]["candidates"], [target, duplicate["id"]])
+                route = url + "/api/graph/choose"
+                with self.assertRaises(HTTPError) as rejected:
+                    request(route, {"source_id": source, "title": "Имя", "target_id": source})
+                self.assertEqual(rejected.exception.code, 409)
+                status, result = request(route, {"source_id": source, "title": "Имя", "target_id": target})
+                self.assertEqual(status, 200)
+                self.assertEqual(result["trace"]["added"], [edge(source, target)])
+                self.assertEqual(graph(url)["unresolved"], [])
+            with run_server(data) as url:
+                self.assertEqual(graph(url), {"edges": [edge(source, target)], "unresolved": []})

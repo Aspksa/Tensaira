@@ -23,6 +23,10 @@ let panX=0,panY=0, fullMap=false;
 let groupFilter:{key:string;label:string}|null=null;
 let currentLayout=densityLayout(groups,new Map<string,Entry[]>());
 const edgesById=new Map<number,Edge[]>(),issuesById=new Map<number,Unresolved[]>();
+type Delta={added:Edge[];removed:Edge[];added_count:number;removed_count:number};
+type Trace={kind:'search';query:string;ids:number[];count:number;scope:string}|
+ {kind:'change';label:string;origin:string;ids:number[];delta:Delta;summary?:string};
+let trace:Trace|null=null,traceStarted=0;
 let graphEpoch=0,graphState:'loading'|'ready'|'error'='loading';
 const searchIndex=new WeakMap<Entry,string>();
 let camera:SVGGElement|undefined;
@@ -68,7 +72,7 @@ const shownEntries=()=>entries.filter(x=>!demoToggle.checked||!x.demo);
 const selectedEntry=()=>selected===null?undefined:entries.find(x=>x.id===selected&&(!demoToggle.checked||!x.demo));
 function indexedText(entry:Entry){
  const known=searchIndex.get(entry);if(known!==undefined)return known;
- const index=(entry.title+' '+entry.body+' '+(entry.import_path||'')+' '+(entry.import_source||'')).toLocaleLowerCase('ru');
+ const index=[entry.title,entry.body,entry.import_path||'',entry.import_source||''].join('\u0000').toLocaleLowerCase('ru');
  searchIndex.set(entry,index);return index;
 }
 const visible=(pool=shownEntries())=>{
@@ -88,7 +92,7 @@ function linked(id:number){
 async function refreshGraph(){
  const epoch=++graphEpoch;
  try{
-  const graph=await api<Graph>('/api/graph');
+  const graph=await api<Graph>('/api/graph?choices=1');
   if(epoch!==graphEpoch)return;
   edgesById.clear();issuesById.clear();
   for(const edge of graph.edges)for(const id of [edge.source_id,edge.target_id]){
@@ -138,23 +142,106 @@ function renderRelations(entry:Entry,parent:HTMLElement){
  if(issues.length){
   const details=html('details','',section);details.className='unresolved-links';
   html('summary','Не удалось связать · '+issues.length,details);
-  for(const issue of issues.slice(0,60))
-   html('p','[['+issue.title+']] · '+(issue.reason==='ambiguous'?'несколько записей с таким именем':'запись не найдена'),details);
+  const available=new Map(shownEntries().map(row=>[row.id,row]));
+  for(const issue of issues.slice(0,60)){
+   html('p','[['+issue.title+']] · '+(issue.reason==='ambiguous'?'совпало несколько названий. Выберите нужную запись:':'запись не найдена'),details);
+   for(const id of (issue.candidates||[]).slice(0,20)){
+    const candidate=available.get(id);if(!candidate)continue;
+    const button=html('button','Связать с «'+candidate.title+'» · '+(candidate.import_path||candidate.category+' · №'+id),details);
+    button.type='button';
+    button.onclick=async()=>{
+     const controls=Array.from(details.querySelectorAll('button'));controls.forEach(b=>b.disabled=true);
+     try{
+      const data=await api<{trace:Delta}>('/api/graph/choose',{source_id:entry.id,target_id:id,title:issue.title});
+      setFocusGroup(null);
+      setTrace({kind:'change',label:'Выбор записи',origin:'Подтверждена связь для [['+issue.title+']]',ids:[entry.id,id],delta:data.trace});
+      await refreshGraph();
+      const heading=el(fullMap?'mapDetail':'detail').querySelector('h3');
+      if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true})}
+     }catch(err){notice((err as Error).message);controls.forEach(b=>b.disabled=false)}
+    };
+   }
+   if((issue.candidates?.length||0)>20)html('p','Показаны первые 20 вариантов. Уточните названия, чтобы различать записи.',details);
+  }
   if(issues.length>60)html('p','И ещё '+(issues.length-60),details);
  }
 }
 function showImportSource(entry:Entry,parent:HTMLElement){
- if(entry.import_path)html('p',entry.import_source+' / '+entry.import_path,parent).className='import-source';
+ const source=entry.import_path?'Импорт · '+entry.import_source+' / '+entry.import_path:entry.demo?'Встроенный пример':'Создана вручную';
+ html('p','Источник: '+source,parent).className='import-source';
 }
 demoToggle.onchange=()=>{
  try{localStorage.setItem('tensaira.hideDemo',String(demoToggle.checked))}catch{/* optional preference */}
  if(!selectedEntry())selected=null;
+ if(trace?.kind==='search')setTrace(null);
  render();
 };
+function setTrace(next:Trace|null){
+ trace=next;traceStarted=performance.now();
+ const details=el<HTMLDetailsElement>('memoryTrace');
+ const summary=next?.kind==='search'?'След поиска · '+next.count+' совпадений':next?'След работы · '+next.label:'След работы';
+ el('traceSummary').textContent=summary;
+ el('traceStatus').textContent=next?summary:'';
+ details.hidden=!next;details.open=!!next;
+}
+function renderTrace(rows:Entry[]){
+ const panel=el('traceBody');panel.replaceChildren();
+ if(!trace)return;
+ const t=trace, index=new Map(rows.map(row=>[row.id,row]));
+ const step=(title:string,value:string)=>{
+  const row=html('div','',panel);row.className='trace-step';
+  html('span',title,row);html('p',value,row);
+ };
+ const record=(item:Entry,parent:HTMLElement)=>{
+  const button=html('button',item.title,parent);button.type='button';button.title=item.import_path||item.category;
+  button.onclick=()=>{
+   selectRecord(item.id);
+   const target=svg.querySelector<SVGElement>('[data-key="star-'+item.id+'"]');
+   target?.focus({preventScroll:true});
+  };
+ };
+ if(t.kind==='search'){
+  step('Откуда','Запрос «'+t.query+'»');
+  step('Что','Локальный поиск: название, текст, имя файла и папка · '+t.scope);
+  step('Куда',t.count?'К совпадениям на карте. Золотом подсвечены первые '+t.ids.length+'.':'Совпадений нет. На карте ничего не подсвечено.');
+  const query=t.query.toLocaleLowerCase('ru');
+  for(const id of t.ids){
+   const item=index.get(id);if(!item)continue;
+   const hit=html('div','',panel);hit.className='trace-route';
+   record(item,hit);
+   const fields=[[item.title,'название'],[item.body,'текст'],[item.import_path,'путь файла'],[item.import_source,'источник']];
+   const matched=fields.filter(([value])=>value?.toLocaleLowerCase('ru').includes(query)).map(([,label])=>label);
+   html('small',matched.join(' · '),hit);
+  }
+ }else{
+  step('Откуда',t.origin);
+  step('Что',t.summary||'Записи и ссылки [[Название]] проверены в локальной базе.');
+  step('Куда','Карта памяти · новых связей: '+t.delta.added_count+' · снято: '+t.delta.removed_count);
+  for(const [edges,removed] of [[t.delta.added,false],[t.delta.removed,true]] as const){
+   let count=0;
+   for(const edge of edges){
+    const from=index.get(edge.source_id),to=index.get(edge.target_id);
+    if(!from||!to)continue;
+    const route=html('div','',panel);route.className='trace-route';
+    html('span',removed?'Снята':'Новая',route);record(from,route);
+    html('span','→',route);record(to,route);
+    if(++count===8)break;
+   }
+  }
+  if(t.ids.length){
+   const label=html('div','',panel);label.className='trace-touched';
+   html('span','Записи: ',label);
+   for(const id of t.ids.slice(0,8)){const item=index.get(id);if(item)record(item,label)}
+  }
+  if(t.delta.added_count>8||t.delta.removed_count>8)html('p','Показаны первые восемь маршрутов каждого типа.',panel);
+ }
+ html('p','Только на этом устройстве. В Cloud.ru не отправлено.',panel).className='trace-local';
+}
 function setFocusGroup(name:string|null){
  focusGroup=name;zoom=name?1.42:1;panX=0;panY=0;
 }
 function focus(name:string){
+ if(trace?.kind==='search')setTrace(null);
  category.value=category.value===name&&!groupFilter?'':name;
  groupFilter=null;
  setFocusGroup(category.value||null);selected=null;render();
@@ -208,10 +295,16 @@ const arc=(r:number,a:number,b:number)=>'M'+polar(r,a)+' A'+r+' '+r+' 0 0 1 '+po
 function draw(){
  const sourceRows=shownEntries(),list=visible(sourceRows);
  const focused=selectedEntry(),neighbors=focused?linked(focused.id):[];
- const priority=new Set<number>(focused?[focused.id,...neighbors.slice(0,28).map(x=>x.item.id)]:[]);
+ const traced=new Set<number>(trace?.ids.slice(0,8)||[]);
+ const newEdges=trace?.kind==='change'?trace.delta.added.slice(0,8):[];
+ for(const edge of newEdges){traced.add(edge.source_id);traced.add(edge.target_id)}
+ const priority=new Set<number>([...traced,...(focused?[focused.id,...neighbors.slice(0,28).map(x=>x.item.id)]:[])]);
+ const animateTrace=performance.now()-traceStarted<2200&&!motionOff.matches;
+ mapPane.classList.toggle('memory-tracing',!!trace&&animateTrace&&trace.ids.length>0);
  const nodeRows=new Map(list.map(row=>[row.id,row]));
  if(focused)nodeRows.set(focused.id,focused);
  for(const {item} of neighbors.slice(0,28))nodeRows.set(item.id,item);
+ for(const row of sourceRows)if(traced.has(row.id))nodeRows.set(row.id,row);
  const grouped=byCategory([...nodeRows.values()]);
  currentLayout=densityLayout(groups,byCategory(sourceRows));
  if(!camera){
@@ -220,6 +313,8 @@ function draw(){
   svgNode('stop',{offset:'100%','stop-color':'#bd9050','stop-opacity':'0'},rad);
   const arrow=svgNode('marker',{id:'relationArrow',viewBox:'0 0 8 8',refX:6,refY:4,markerWidth:6,markerHeight:6,orient:'auto-start-reverse'},defs);
   svgNode('path',{d:'M0 0L8 4L0 8Z',fill:'#93e8d0'},arrow);
+  const goldArrow=svgNode('marker',{id:'traceArrow',viewBox:'0 0 8 8',refX:6,refY:4,markerWidth:6,markerHeight:6,orient:'auto'},defs);
+  svgNode('path',{d:'M0 0L8 4L0 8Z',fill:'#ffcf7e'},goldArrow);
   const pivot=svgNode('g',{transform:'translate(380 331)'});
   camera=svgNode('g',{class:'map-camera'},pivot);
  }
@@ -239,7 +334,7 @@ function draw(){
   const enabled=(!category.value||category.value===name)&&(!search.value.trim()||!!inGroup.length);
   const related=inGroup.some(row=>priority.has(row.id));
   const activeSection=inGroup.length>0&&(enabled||related);
-  const sector=svgNode('g',{class:'sector',opacity:focused?(related?1:.2):(enabled?1:.19),
+  const sector=svgNode('g',{class:'sector',opacity:focused?(related?1:.2):(enabled||related?1:.19),
    'data-width':width.toFixed(2),'data-count':count,'data-name':name},g);
   sector.style.setProperty('--sector',color);
   sector.classList.toggle('sector-open',enabled&&category.value===name);
@@ -302,6 +397,9 @@ function draw(){
      svgNode('circle',{r:8.6,class:'pin-ring'},node);
      svgNode('path',{d:glyphs[i],class:'pin-glyph'},node);
     }
+    if(kind==='star'&&traced.has(item.id)){
+     svgNode('circle',{r:9,class:'trace-halo'+(animateTrace?' pulse-once':'')},node);
+    }
     svgNode('title',{},node).textContent=item.title;
     active(node,(kind==='pin'?'На орбите: ':'')+item.title,()=>{
      const key=node.getAttribute('data-key');selectRecord(item.id);
@@ -326,6 +424,7 @@ function draw(){
    const label=bucket.label+' · '+n+' '+(!teens&&last===1?'запись':!teens&&last>=2&&last<=4?'записи':'записей');
    svgNode('title',{},node).textContent=label;
    active(node,label,()=>{
+    if(trace?.kind==='search')setTrace(null);
     category.value=name;setFocusGroup(name);zoom=1.68;
     groupFilter=bucket.key==='more'||detailZoom?null:{key:bucket.key,label:bucket.label};
     selected=null;render();
@@ -345,14 +444,26 @@ function draw(){
    focus(name);svg.querySelector<SVGElement>('[data-sector="'+name+'"]')?.focus({preventScroll:true});
   });
  }
- // Actual inter-record links are only shown in focus mode; they are not spokes.
- if(focused){
-  const drawn=new Set<number>();
-  for(const {item,edge} of neighbors){
-   if(drawn.has(item.id))continue;
+ if(trace?.kind==='search'&&animateTrace){
+  for(const id of trace.ids){
+   const pos=positions.get(id);if(!pos)continue;
+   const [x,y]=pos;
+   svgNode('path',{d:'M'+x*.32+' '+y*.32+' Q'+(x*.66-y*.15)+' '+(y*.66+x*.15)+' '+x+' '+y,class:'trace-search-route'},edgeLayer);
+  }
+ }
+ // Confirmed inter-record links use arrows, independent of temporary search routes.
+ if(focused||newEdges.length){
+  const drawn=new Set<string>();
+  const fresh=new Set(newEdges.map(e=>e.source_id+':'+e.target_id));
+  const routes=[...newEdges,...neighbors.map(n=>n.edge)];
+  const allKeys=new Set(routes.map(e=>e.source_id+':'+e.target_id));
+  for(const edge of routes){
+   const key=edge.source_id+':'+edge.target_id,reverse=edge.target_id+':'+edge.source_id;
+   const isNew=fresh.has(key);
+   if(drawn.has(key)||(!isNew&&drawn.has(reverse)))continue;
    const start=positions.get(edge.source_id),end=positions.get(edge.target_id);
    if(!start||!end)continue;
-   drawn.add(item.id);
+   drawn.add(key);
    const dx=end[0]-start[0],dy=end[1]-start[1],distance=Math.hypot(dx,dy);
    if(distance<1)continue;
    const len=Math.min(9,distance*.25),ux=dx/distance,uy=dy/distance;
@@ -361,11 +472,16 @@ function draw(){
    const outward=mx*(-uy)+my*ux;
    const bend=Math.min(182,Math.max(Math.min(94,distance*.31),2.04*(88-Math.abs(outward))))*(outward<0?-1:1);
    const cx=mx-uy*bend,cy=my+ux*bend;
-   const both=neighbors.some(other=>other.item.id===item.id&&other.edge.source_id!==edge.source_id);
+   const both=!isNew&&!fresh.has(reverse)&&allKeys.has(reverse);
    const line=svgNode('path',{d:'M'+(start[0]+ux*len)+' '+(start[1]+uy*len)+' Q'+cx+' '+cy+' '+(end[0]-ux*len)+' '+(end[1]-uy*len),
-    class:'atlas-relation'+(edge.target_id===focused.id?' is-incoming':''),
-    'marker-end':'url(#relationArrow)'},edgeLayer);
-   if(both)line.setAttribute('marker-start','url(#relationArrow)');
+    class:'atlas-relation'+(edge.target_id===focused?.id?' is-incoming':'')+(isNew?' trace-new':''),
+    'marker-end':isNew?'url(#traceArrow)':'url(#relationArrow)'},edgeLayer);
+   if(isNew&&animateTrace){
+    const pulse=svgNode('circle',{r:2.6,class:'trace-particle',visibility:'hidden'},edgeLayer);
+    svgNode('animateMotion',{path:line.getAttribute('d')!,dur:'1.2s',repeatCount:1},pulse);
+    svgNode('set',{attributeName:'visibility',to:'visible',dur:'1.2s'},pulse);
+   }
+   if(both){line.setAttribute('marker-start','url(#relationArrow)');drawn.add(reverse);}
   }
  }
  // At close zoom, reserve space for each chosen title so labels do not pile up.
@@ -402,12 +518,12 @@ function draw(){
   zoom===1?'ОБЩИЙ ВИД':Math.round(zoom*100)+'%'+(zoom>=LABEL_ZOOM?' · НАЗВАНИЯ':'');
 }
 function render(){
- draw();renderMapDetail();const detail=el('detail');detail.replaceChildren();detail.hidden=false;
+ draw();renderTrace(shownEntries());renderMapDetail();const detail=el('detail');detail.replaceChildren();detail.hidden=false;
  const entry=selectedEntry();
  if(entry){
   html('div',(entry.demo?'ПРИМЕР • ':'')+entry.category.toUpperCase(),detail).className='eyebrow';
   html('h3',entry.title,detail);showImportSource(entry,detail);html('p',entry.body,detail);renderRelations(entry,detail);
-  const back=html('button','Назад к списку',detail);back.type='button';back.onclick=()=>{groupFilter=null;category.value=entry.category;setFocusGroup(entry.category);selected=null;render()};return;
+  const back=html('button','Назад к списку',detail);back.type='button';back.onclick=()=>{if(trace?.kind!=='search'){groupFilter=null;category.value=entry.category;setFocusGroup(entry.category)}selected=null;render()};return;
  }
  if(category.value||search.value.trim()){
   const list=visible();html('h3',groupFilter?.label||category.value||'Результаты поиска',detail);
@@ -425,7 +541,7 @@ function render(){
  }
  detail.hidden=true;
 }
-function reset(){setFocusGroup(null);groupFilter=null;category.value='';search.value='';selected=null;render()}
+function reset(){setTrace(null);setFocusGroup(null);groupFilter=null;category.value='';search.value='';selected=null;render()}
 function zoomBy(amount:number){
  zoom=Math.max(.85,Math.min(MAX_ZOOM,Math.round((zoom+amount)*100)/100));
  if(zoom<=1){panX=0;panY=0}
@@ -473,14 +589,29 @@ category.add(new Option('Все разделы',''));for(const [name,color] of g
  category.add(new Option(name,name));el<HTMLSelectElement>('entryCategory').add(new Option(name,name));el<HTMLSelectElement>('importCategory').add(new Option(name,name));
  const button=html('button',name,el('legend'));button.type='button';button.style.setProperty('--swatch',color);button.onclick=()=>focus(name);
 }
-search.oninput=()=>{selected=null;render()};category.onchange=()=>{selected=null;groupFilter=null;setFocusGroup(category.value||null);render()};
+search.oninput=()=>{if(trace?.kind==='search')setTrace(null);selected=null;render()};
+el<HTMLFormElement>('memorySearch').onsubmit=e=>{
+ e.preventDefault();
+ const query=search.value.trim();
+ if(!query){setTrace(null);render();return}
+ selected=null;const results=visible();
+ setTrace({kind:'search',query,count:results.length,ids:results.slice(0,8).map(x=>x.id),
+  scope:groupFilter?.label||category.value||'все разделы'});
+ render();
+};
+category.onchange=()=>{if(trace?.kind==='search')setTrace(null);selected=null;groupFilter=null;setFocusGroup(category.value||null);render()};
 el('in').onclick=()=>zoomBy(.15);el('out').onclick=()=>zoomBy(-.15);el('reset').onclick=reset;
 svg.addEventListener('wheel',e=>{if(!e.ctrlKey&&!e.metaKey&&!fullMap)return;e.preventDefault();zoomBy(e.deltaY<0?.12:-.12)},{passive:false});
 el('new').onclick=()=>{el<HTMLSelectElement>('entryCategory').value=category.value||groups[0][0];dialog.showModal()};
 el('closeDialog').onclick=()=>dialog.close();
 form.onsubmit=async e=>{
  e.preventDefault();const button=form.querySelector<HTMLButtonElement>('[type=submit]')!;button.disabled=true;
- try{const item=await api<Entry>('/api/entries',Object.fromEntries(new FormData(form)));entries.push(item);dialog.close();form.reset();search.value='';groupFilter=null;category.value=item.category;setFocusGroup(item.category);selected=item.id;render();void refreshGraph();notice('Запись сохранена в SQLite')}
+ try{
+  const {trace:delta,...item}=await api<Entry & {trace:Delta}>('/api/entries',Object.fromEntries(new FormData(form)));
+  entries.push(item);dialog.close();form.reset();search.value='';groupFilter=null;category.value=item.category;setFocusGroup(delta.added_count?null:item.category);selected=item.id;
+  setTrace({kind:'change',label:'Новая запись',origin:'Ручной ввод · '+item.title,ids:[item.id],delta});
+  render();void refreshGraph();notice('Запись сохранена в SQLite');
+ }
  catch(err){notice((err as Error).message)}finally{button.disabled=false}
 };
 function setCloudPhase(phase:CloudPhase){
@@ -699,7 +830,7 @@ const importSubmit=el<HTMLButtonElement>('importSubmit'), importClose=el<HTMLBut
 const importStatus=el('importStatus');
 const allowedText=/\.(txt|md|markdown)$/i, singleSize=256*1024, batchSize=4*1024*1024;
 type ImportFile={file:File;path:string};
-type ImportTotals={added:number;updated:number;unchanged:number};
+type ImportTotals={added:number;updated:number;unchanged:number;changed_ids:number[];trace:Delta};
 let staged:ImportFile[]=[], skipped=0, importing=false;
 function selectImport(input:HTMLInputElement,other:HTMLInputElement){
  if(!input.files?.length)return;
@@ -758,7 +889,9 @@ importForm.onsubmit=async e=>{
   importStatus.textContent=summary+(unreadable.length?
    '. Не прочитаны (лимит или не UTF‑8): '+unreadable.slice(0,3).join(', ')+(unreadable.length>3?' и ещё '+(unreadable.length-3):''):'');
   try{
-   entries=await api<Entry[]>('/api/entries');search.value='';groupFilter=null;category.value=section;setFocusGroup(section);selected=null;render();void refreshGraph();
+   entries=await api<Entry[]>('/api/entries');search.value='';groupFilter=null;category.value=section;setFocusGroup(counts.trace.added_count?null:section);selected=null;
+   setTrace({kind:'change',label:'Импорт',origin:'Файлы · '+source,ids:counts.changed_ids,delta:counts.trace,summary});
+   render();void refreshGraph();
   }catch{importStatus.textContent+=' · Записи сохранены. Обновите страницу для просмотра.'}
  }catch(err){importStatus.textContent=(err as Error).message}
  finally{importing=false;importFields.disabled=false;importSubmit.disabled=false;importClose.disabled=false}

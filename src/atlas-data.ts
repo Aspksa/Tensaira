@@ -4,7 +4,7 @@ export type Entry = {
  import_source?:string|null;import_path?:string|null;
 };
 export type Edge = {source_id:number;target_id:number;kind:'wiki'};
-export type Unresolved = {source_id:number;title:string;reason:'ambiguous'|'missing'};
+export type Unresolved = {source_id:number;title:string;reason:'ambiguous'|'missing';candidates?:number[]};
 export type Graph = {edges:Edge[];unresolved:Unresolved[]};
 export type Bucket = {key:string;label:string;items:Entry[]};
 

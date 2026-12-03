@@ -142,7 +142,7 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/graph":
             with db() as c:
                 c.execute("BEGIN")
-                graph = wiki_graph.read(c)
+                graph = wiki_graph.read(c, include_choices=urlsplit(self.path).query == "choices=1")
             return self.json(200, graph)
         if path == "/api/entries":
             with db() as c:
@@ -180,7 +180,7 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.trusted_host() or origin not in (None, f"http://127.0.0.1:{self.server.server_port}"):
             return self.json(403, {"error": "Доступен только локальный адрес."})
         path = urlsplit(self.path).path
-        if path not in ("/api/entries", "/api/messages", "/api/import", "/api/cloud/chat", "/api/cloud/settings"):
+        if path not in ("/api/entries", "/api/messages", "/api/import", "/api/cloud/chat", "/api/cloud/settings", "/api/graph/choose"):
             return self.json(404, {"error": "Маршрут не найден."})
         if self.headers.get_content_type() != "application/json":
             return self.json(415, {"error": "Ожидается JSON."})
@@ -201,6 +201,20 @@ class Handler(SimpleHTTPRequestHandler):
                 body.encode("utf-8")
                 model = clean(value.get("model"), 160)
                 return self.cloud_chat(model, body, value.get("allow_paid"))
+            if path == "/api/graph/choose":
+                source, target = value.get("source_id"), value.get("target_id")
+                title = clean(value.get("title"), 4000)
+                if any(type(x) is not int or not 1 <= x < (1 << 63) for x in (source, target)):
+                    raise ValueError()
+                try:
+                    with db() as c:
+                        c.execute("BEGIN IMMEDIATE")
+                        before = wiki_graph.edge_pairs(c)
+                        wiki_graph.choose(c, source, title, target)
+                        trace = wiki_graph.delta(before, wiki_graph.rebuild(c))
+                except ValueError as err:
+                    return self.json(409, {"error": str(err)})
+                return self.json(200, {"trace": trace})
             if path == "/api/import":
                 try:
                     source, category, files = parse_import(value)
@@ -218,8 +232,10 @@ class Handler(SimpleHTTPRequestHandler):
             if path == "/api/entries":
                 row_id = c.execute("INSERT INTO entries(category,title,body) VALUES(?,?,?)",
                                    (category, title, body)).lastrowid
-                wiki_graph.rebuild(c)
-                row = {"id": row_id, "category": category, "title": title, "body": body, "demo": False}
+                before = wiki_graph.edge_pairs(c)
+                trace = wiki_graph.delta(before, wiki_graph.rebuild(c))
+                row = {"id": row_id, "category": category, "title": title, "body": body, "demo": False,
+                       "trace": trace}
             else:
                 row_id = c.execute("INSERT INTO messages(body) VALUES(?)", (body,)).lastrowid
                 row = dict(c.execute("SELECT * FROM messages WHERE id=?", (row_id,)).fetchone())
@@ -361,6 +377,7 @@ def parse_import(value):
 
 def save_import(source, category, files):
     counts = dict(added=0, updated=0, unchanged=0)
+    changed = []
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         for path, title, body in files:
@@ -375,15 +392,17 @@ def save_import(source, category, files):
                 c.execute("INSERT INTO document_imports(source,relative_path,entry_id) VALUES(?,?,?)",
                           (source, path, entry_id))
                 counts["added"] += 1
+                changed.append(entry_id)
             elif (prior["title"], prior["body"], prior["category"]) == (title, body, category):
                 counts["unchanged"] += 1
             else:
                 c.execute("UPDATE entries SET category=?, title=?, body=? WHERE id=?",
                           (category, title, body, prior["id"]))
                 counts["updated"] += 1
-        if counts["added"] or counts["updated"]:
-            wiki_graph.rebuild(c)
-    return counts
+                changed.append(prior["id"])
+        before = wiki_graph.edge_pairs(c) if changed else set()
+        after = wiki_graph.rebuild(c) if changed else set()
+        return {**counts, "changed_ids": changed, "trace": wiki_graph.delta(before, after)}
 
 
 def clean(value, limit):
