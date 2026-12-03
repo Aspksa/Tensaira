@@ -16,3 +16,32 @@
 .core-aura{fill:none;stroke:#bf9d6c;stroke-width:.8;opacity:.5;animation:core-glow 4.8s ease-in-out infinite alternate}
 @keyframes core-glow{to{opacity:.82}}
 @media(prefers-reduced-motion:reduce){.record-link{transition:none}.core-aura{animation:none}}
+
+.atlas-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-shrink:0}
+#expandMap{white-space:nowrap}
+.map-camera{transform-origin:0 0;transition:transform .19s ease-out}
+.map-dragging .map-camera{transition:none}
+.map.is-movable svg{touch-action:none;cursor:grab}
+.map.map-dragging svg{cursor:grabbing}
+.record-title{font:650 9px ui-monospace,monospace;paint-order:stroke;stroke:#0d1420;stroke-width:3px;stroke-linejoin:round}
+.record-title.picked{font-weight:800;fill:#fff0d3}
+.sector-hit{cursor:default}
+.sector-hover .record-link,.sector-focus .record-link,.sector-open .record-link{opacity:.79;stroke-width:1.04}
+.record-link.hot,.record-link.picked,.sector-hover .record-link.hot,.sector-open .record-link.picked{opacity:1;stroke-width:1.5}
+.map-detail{position:absolute;z-index:2;right:12px;bottom:40px;width:min(310px,calc(100% - 24px));max-height:40%;overflow:auto;background:#111822f5;border:1px solid #5b5562;border-radius:12px;padding:12px;overflow-wrap:anywhere;box-shadow:0 10px 24px #06071082}
+.map-detail[hidden]{display:none}
+.map-detail-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.map-detail-top button{padding:1px 9px;font-size:1.15rem}
+.map-detail p{white-space:pre-wrap;font-size:.86rem}
+.atlas-expanded{overflow:hidden}
+.atlas-expanded .top,.atlas-expanded .workspace{display:none}
+.atlas-expanded main{display:block;max-width:none;padding:0}
+.atlas-expanded .atlas{height:100vh;height:100dvh;display:flex;flex-direction:column;padding:12px clamp(10px,2vw,24px);background:#0b0c12}
+.atlas-expanded .intro h1{font-size:clamp(1.4rem,3vw,2rem);margin:2px 0}
+.atlas-expanded .intro p{display:none}
+.atlas-expanded .filters{margin:8px 0 4px}
+.atlas-expanded .map{height:auto;flex:1;min-height:0}
+.atlas-expanded .map svg{width:100%;height:100%;min-height:0;max-height:none}
+.atlas-expanded .legend{margin-top:7px;max-height:76px;overflow-y:auto}
+@media(max-width:600px){.atlas-actions{flex-wrap:wrap;max-width:48%}.atlas-actions button{font-size:.77rem;padding:6px 8px}.atlas-expanded .atlas-actions{max-width:none}.atlas-expanded .atlas>.eyebrow{display:none}}
+@media(prefers-reduced-motion:reduce){.map-camera{transition:none}}

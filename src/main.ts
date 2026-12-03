@@ -11,6 +11,12 @@ const svg = document.querySelector<SVGSVGElement>('#map')!, search=el<HTMLInputE
 const dialog=el<HTMLDialogElement>('dialog'), form=el<HTMLFormElement>('entry');
 let entries:Entry[]=[], messages:Message[]=[], zoom=1, selected:number|null=null, focusGroup:string|null=null;
 let noticeTimer:number|undefined;
+let panX=0,panY=0, fullMap=false;
+let camera:SVGGElement|undefined;
+const LABEL_ZOOM=1.55, MAX_ZOOM=2.35;
+const mapPane=el('mapPane'), expand=el<HTMLButtonElement>('expandMap');
+const motionOff=window.matchMedia('(prefers-reduced-motion: reduce)');
+let drag:{id:number;x:number;y:number;ox:number;oy:number;scale:number}|null=null;
 function notice(message:string){el('notice').textContent=message;window.clearTimeout(noticeTimer);noticeTimer=window.setTimeout(()=>el('notice').textContent='',4700)}
 async function api<T>(path:string,data?:unknown):Promise<T>{
  const res=await fetch(path,data===undefined?undefined:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
@@ -30,7 +36,42 @@ function active(n:SVGElement,label:string,fn:()=>void){
 }
 const pt=(r:number,a:number)=>[r*Math.cos(a),r*Math.sin(a)] as const;
 const visible=()=>{const q=search.value.trim().toLocaleLowerCase('ru'); return entries.filter(x=>(!category.value||x.category===category.value)&&(!q||(x.title+' '+x.body).toLocaleLowerCase('ru').includes(q)))};
-function focus(name:string){category.value=category.value===name?'':name;focusGroup=category.value||null;zoom=focusGroup?1.42:1;selected=null;render()}
+function setFocusGroup(name:string|null){
+ focusGroup=name;zoom=name?1.42:1;panX=0;panY=0;
+}
+function focus(name:string){
+ category.value=category.value===name?'':name;
+ setFocusGroup(category.value||null);selected=null;render();
+}
+function updateCamera(){
+ if(!camera)return;
+ const target=layout.find(group=>group.name===focusGroup);
+ const [cx,cy]=target?pt(112,target.a):[0,0];
+ camera.style.transform='translate('+panX+'px,'+panY+'px) scale('+zoom+') translate('+(-cx)+'px,'+(-cy)+'px)';
+ mapPane.classList.toggle('is-movable',zoom>1);
+}
+function coordinateScale(){
+ const m=svg.getScreenCTM();
+ return m&&m.a>0?m.a:1;
+}
+function setFullMap(enabled:boolean){
+ fullMap=enabled;document.body.classList.toggle('atlas-expanded',enabled);
+ expand.textContent=enabled?'Вернуть чат':'На весь экран';
+ expand.setAttribute('aria-pressed',String(enabled));
+ renderMapDetail();
+}
+function renderMapDetail(){
+ const panel=el('mapDetail');panel.replaceChildren();
+ const item=fullMap?visible().find(x=>x.id===selected):undefined;
+ panel.hidden=!item;
+ if(!item)return;
+ const top=html('div','',panel);top.className='map-detail-top';
+ html('span',item.category.toUpperCase(),top).className='eyebrow';
+ const close=html('button','×',top);
+ close.type='button';close.setAttribute('aria-label','Закрыть запись');
+ close.onclick=()=>{selected=null;render();expand.focus()};
+ html('h3',item.title,panel);html('p',item.body,panel);
+}
 const radian=Math.PI/180;
 const widths=[30,22,32,26,52,29,25,24,39,22,22,37] as const;
 const depths=[8,6,7,5,11,8,7,5,9,6,5,7] as const;
@@ -57,14 +98,16 @@ const glyphs=[
 const polar=(r:number,a:number)=>pt(r,a).map(v=>Math.round(v*100)/100).join(' ');
 const arc=(r:number,a:number,b:number)=>'M'+polar(r,a)+' A'+r+' '+r+' 0 0 1 '+polar(r,b);
 function draw(){
- const list=visible();svg.replaceChildren();
- const defs=svgNode('defs');const rad=svgNode('radialGradient',{id:'halo'},defs);
- svgNode('stop',{offset:'0%','stop-color':'#bd9050','stop-opacity':'.24'},rad);
- svgNode('stop',{offset:'100%','stop-color':'#bd9050','stop-opacity':'0'},rad);
- const p=svgNode('g',{transform:'translate(380 331)'});
- const target=layout.find(group=>group.name===focusGroup);
- const [cx,cy]=target?pt(112,target.a):[0,0];
- const g=svgNode('g',{transform:'scale('+zoom+') translate('+(-cx)+' '+(-cy)+')'},p);
+ const list=visible();
+ if(!camera){
+  const defs=svgNode('defs');const rad=svgNode('radialGradient',{id:'halo'},defs);
+  svgNode('stop',{offset:'0%','stop-color':'#bd9050','stop-opacity':'.24'},rad);
+  svgNode('stop',{offset:'100%','stop-color':'#bd9050','stop-opacity':'0'},rad);
+  const pivot=svgNode('g',{transform:'translate(380 331)'});
+  camera=svgNode('g',{class:'map-camera'},pivot);
+ }
+ const g=camera;g.replaceChildren();updateCamera();
+ const labelSpecs:Array<{x:number;y:number;theta:number;item:Entry;color:string;picked:boolean}> = [];
  svgNode('circle',{r:168,fill:'url(#halo)'},g);
  for(const r of [69,91,117,166,224,266,280,302]) svgNode('circle',{r,class:r===91?'orbit inner':'orbit'},g);
  for(let i=0;i<120;i++){
@@ -75,9 +118,18 @@ function draw(){
   const inGroup=list.filter(x=>x.category===name), on=(!category.value||category.value===name)&&(!search.value.trim()||!!inGroup.length);
   const sector=svgNode('g',{class:'sector',opacity:on?1:.17,'data-width':width},g);
   sector.style.setProperty('--sector',color);
+  sector.classList.toggle('sector-open',on&&category.value===name);
   const grid=svgNode('g',{'pointer-events':'none'},sector);
   const columns=Math.max(4,Math.round(width/3.5)), half=(width/2-3)*radian;
   const inner=128+(i*7%5)*3, outer=inner+(depth-1)*7.6;
+  const first=start+1.6*radian,last=start+(width-1.6)*radian;
+  if(on){
+   const outline=arc(outer+14,first,last)+' L'+polar(inner-8,last)
+    +' A'+(inner-8)+' '+(inner-8)+' 0 0 0 '+polar(inner-8,first)+' Z';
+   svgNode('path',{d:outline,fill:'transparent',class:'sector-hit'},sector);
+   sector.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch')sector.classList.add('sector-hover')});
+   sector.addEventListener('pointerleave',()=>sector.classList.remove('sector-hover'));
+  }
   const cell=(col:number,row:number)=>[inner+row*7.6,a-half+2*half*(col+.5)/columns] as const;
   svgNode('path',{d:arc(outer+7,start+2*radian,start+(width-2)*radian),class:'sector-arc'},grid);
   svgNode('path',{d:'M'+polar(95,a)+' L'+polar(inner-8,a),class:'sector-spoke'},grid);
@@ -87,7 +139,7 @@ function draw(){
   }
   const slots=Math.min(columns-1,Math.floor(width/4.5));
   // Keep the map a sample, but leave all matching records available in the results list.
-  const limit=zoom>1.3||search.value?slots*2:slots;
+  const limit=zoom>=LABEL_ZOOM||search.value?slots*2:slots;
   const shown=inGroup.slice(0,limit);
   const chosen=inGroup.find(item=>item.id===selected);
   if(chosen&&!shown.some(item=>item.id===chosen.id))shown.splice(Math.max(0,limit-1),1,chosen);
@@ -103,8 +155,10 @@ function draw(){
    const d='M'+polar(71,a+(theta-a)*.64)+' Q'+polar(r*.8,theta)+' '+polar(r,theta)
     +' C'+polar(r+30,theta)+' '+polar(pinR-30,pinAngle)+' '+polar(pinR,pinAngle);
    const picked=item.id===selected;
+   if(zoom>=LABEL_ZOOM&&(!focusGroup||focusGroup===name))
+    labelSpecs.push({x,y,theta,item,color,picked});
    const line=svgNode('path',{d,class:'record-link'+(picked?' picked':'')},routes);
-   if(picked&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches){
+   if(picked&&!motionOff.matches){
     const pulse=svgNode('circle',{r:2.2,fill:color,class:'signal'},routes);
     svgNode('animateMotion',{path:d,dur:'2.8s',repeatCount:'indefinite'},pulse);
    }
@@ -132,7 +186,29 @@ function draw(){
   const control=svgNode('g',{class:'orbit-label',transform:'translate('+polar(234,a)+')'},sector);
   svgNode('rect',{x:-36,y:-11,width:72,height:22,rx:4,fill:'transparent'},control);
   svgNode('text',{x:0,y:3,fill:color,'text-anchor':'middle',class:'label'},control).textContent=name.toUpperCase();
-  active(control,'Раздел '+name,()=>focus(name));
+  control.setAttribute('data-sector',name);
+  control.addEventListener('focus',()=>sector.classList.add('sector-focus'));
+  control.addEventListener('blur',()=>sector.classList.remove('sector-focus'));
+  active(control,'Раздел '+name,()=>{
+   focus(name);svg.querySelector<SVGElement>('[data-sector="'+name+'"]')?.focus({preventScroll:true});
+  });
+ }
+ // At close zoom, reserve space for each chosen title so labels do not pile up.
+ if(labelSpecs.length){
+  const labels=svgNode('g',{'pointer-events':'none','aria-hidden':'true'},g);
+  const bounds:Array<{x:number;y:number;w:number}>=[];
+  labelSpecs.sort((a,b)=>Number(b.picked)-Number(a.picked)).forEach(({x,y,theta,item,color,picked})=>{
+   const title=[...item.title];
+   const shown=title.length>24?title.slice(0,23).join('')+'…':item.title;
+   const w=Math.min(141,[...shown].length*5.2+5),right=Math.cos(theta)>=0;
+   const left=right?x+7:x-7-w;
+   const baseline=[-6,9,-18,20].map(n=>y+n).find(n=>!bounds.some(b=>
+    (b.x-3)<left+w&&b.x+b.w+3>left&&Math.abs(b.y-n)<12));
+   if(baseline===undefined)return;
+   bounds.push({x:left,y:baseline,w});
+   svgNode('text',{x:right?x+7:x-7,y:baseline,'text-anchor':right?'start':'end',
+    fill:color,class:'record-title'+(picked?' picked':'')},labels).textContent=shown;
+  });
  }
  const core=svgNode('g',{class:'core'},g);
  svgNode('circle',{r:73,class:'core-aura'},core);
@@ -140,17 +216,17 @@ function draw(){
  svgNode('circle',{r:45,fill:'none',stroke:'#9a764b','stroke-dasharray':'1 5'},core);
  svgNode('path',{d:'M0 -22 Q4 -4 22 0 Q4 4 0 22 Q-4 4 -22 0 Q-4 -4 0 -22Z',fill:'#edc688'},core);
  svgNode('text',{x:0,y:37,'text-anchor':'middle',class:'core-label'},core).textContent='ЯДРО';
- active(core,'Ядро: общий вид',reset);
+ active(core,'Ядро: общий вид',()=>{reset();svg.querySelector<SVGElement>('.core')?.focus({preventScroll:true})});
  el('counts').textContent=list.length+' / '+entries.length+' записей';
- el('mode').textContent=zoom===1?'ОБЩИЙ ВИД':Math.round(zoom*100)+'%';
+ el('mode').textContent=zoom===1?'ОБЩИЙ ВИД':Math.round(zoom*100)+'%'+(zoom>=LABEL_ZOOM?' · НАЗВАНИЯ':'');
 }
 function render(){
- draw();const detail=el('detail');detail.replaceChildren();
+ draw();renderMapDetail();const detail=el('detail');detail.replaceChildren();
  const entry=visible().find(x=>x.id===selected);
  if(entry){
   html('div',(entry.demo?'ПРИМЕР • ':'')+entry.category.toUpperCase(),detail).className='eyebrow';
   html('h3',entry.title,detail);html('p',entry.body,detail);
-  const back=html('button','Назад к списку',detail);back.type='button';back.onclick=()=>{category.value=entry.category;focusGroup=entry.category;selected=null;render()};return;
+  const back=html('button','Назад к списку',detail);back.type='button';back.onclick=()=>{category.value=entry.category;setFocusGroup(entry.category);selected=null;render()};return;
  }
  if(category.value||search.value.trim()){
   const list=visible();html('h3',category.value||'Результаты поиска',detail);
@@ -160,8 +236,35 @@ function render(){
  }
  html('h3','Откройте созвездие',detail);html('p','Выберите сектор, звезду или значок на внешней орбите. Первые записи — демонстрационные; свои можно добавить кнопкой «+ Запись».',detail);
 }
-function reset(){zoom=1;focusGroup=null;category.value='';search.value='';selected=null;render()}
-function zoomBy(amount:number){zoom=Math.max(.85,Math.min(1.7,Math.round((zoom+amount)*100)/100));draw()}
+function reset(){setFocusGroup(null);category.value='';search.value='';selected=null;render()}
+function zoomBy(amount:number){
+ zoom=Math.max(.85,Math.min(MAX_ZOOM,Math.round((zoom+amount)*100)/100));
+ if(zoom<=1){panX=0;panY=0}
+ draw();
+}
+function finishDrag(e:PointerEvent){
+ if(drag?.id!==e.pointerId)return;
+ drag=null;mapPane.classList.remove('map-dragging');
+}
+svg.addEventListener('pointerdown',e=>{
+ if(zoom<=1||!e.isPrimary||e.button!==0||(e.target instanceof Element&&e.target.closest('[role="button"]')))return;
+ drag={id:e.pointerId,x:e.clientX,y:e.clientY,ox:panX,oy:panY,scale:coordinateScale()};
+ svg.setPointerCapture(e.pointerId);mapPane.classList.add('map-dragging');
+});
+svg.addEventListener('pointermove',e=>{
+ if(!drag||drag.id!==e.pointerId)return;
+ const clamp=(n:number)=>Math.max(-445,Math.min(445,n));
+ panX=clamp(drag.ox+(e.clientX-drag.x)/drag.scale);
+ panY=clamp(drag.oy+(e.clientY-drag.y)/drag.scale);
+ updateCamera();
+});
+for(const event of ['pointerup','pointercancel','lostpointercapture'] as const)svg.addEventListener(event,finishDrag);
+expand.onclick=()=>setFullMap(!fullMap);
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&fullMap&&!dialog.open){
+  e.preventDefault();setFullMap(false);expand.focus({preventScroll:true});
+ }
+});
 function renderChat(){
  const box=el('messages');box.replaceChildren();
  if(!messages.length)html('p','Сохранённые мысли появятся здесь.',box).className='empty';
@@ -171,14 +274,14 @@ category.add(new Option('Все разделы',''));for(const [name,color] of g
  category.add(new Option(name,name));el<HTMLSelectElement>('entryCategory').add(new Option(name,name));
  const button=html('button',name,el('legend'));button.type='button';button.style.setProperty('--swatch',color);button.onclick=()=>focus(name);
 }
-search.oninput=()=>{selected=null;render()};category.onchange=()=>{selected=null;focusGroup=category.value||null;zoom=focusGroup?1.42:1;render()};
+search.oninput=()=>{selected=null;render()};category.onchange=()=>{selected=null;setFocusGroup(category.value||null);render()};
 el('in').onclick=()=>zoomBy(.15);el('out').onclick=()=>zoomBy(-.15);el('reset').onclick=reset;
-svg.addEventListener('wheel',e=>{if(!e.ctrlKey&&!e.metaKey)return;e.preventDefault();zoomBy(e.deltaY<0?.12:-.12)},{passive:false});
+svg.addEventListener('wheel',e=>{if(!e.ctrlKey&&!e.metaKey&&!fullMap)return;e.preventDefault();zoomBy(e.deltaY<0?.12:-.12)},{passive:false});
 el('new').onclick=()=>{el<HTMLSelectElement>('entryCategory').value=category.value||groups[0][0];dialog.showModal()};
 el('closeDialog').onclick=()=>dialog.close();
 form.onsubmit=async e=>{
  e.preventDefault();const button=form.querySelector<HTMLButtonElement>('[type=submit]')!;button.disabled=true;
- try{const item=await api<Entry>('/api/entries',Object.fromEntries(new FormData(form)));entries.push(item);dialog.close();form.reset();search.value='';category.value=item.category;focusGroup=item.category;zoom=1.42;selected=item.id;render();notice('Запись сохранена в SQLite')}
+ try{const item=await api<Entry>('/api/entries',Object.fromEntries(new FormData(form)));entries.push(item);dialog.close();form.reset();search.value='';category.value=item.category;setFocusGroup(item.category);selected=item.id;render();notice('Запись сохранена в SQLite')}
  catch(err){notice((err as Error).message)}finally{button.disabled=false}
 };
 el<HTMLFormElement>('chat').onsubmit=async e=>{
