@@ -50,6 +50,9 @@ def init():
           id INTEGER PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL,
           body TEXT NOT NULL, demo INTEGER NOT NULL DEFAULT 0
         );
+        CREATE TABLE IF NOT EXISTS entry_pins (
+          entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE
+        );
         CREATE TABLE IF NOT EXISTS messages (
           id INTEGER PRIMARY KEY, body TEXT NOT NULL,
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -187,12 +190,15 @@ class Handler(SimpleHTTPRequestHandler):
             with db() as c:
                 rows = [dict(row) for row in c.execute("""
                     SELECT entries.*, document_imports.source AS import_source,
-                           document_imports.relative_path AS import_path
+                           document_imports.relative_path AS import_path,
+                           entry_pins.entry_id IS NOT NULL AS pinned
                     FROM entries LEFT JOIN document_imports ON document_imports.entry_id=entries.id
+                    LEFT JOIN entry_pins ON entry_pins.entry_id=entries.id
                     ORDER BY entries.id
                 """)]
             for row in rows:
                 row["demo"] = bool(row["demo"])
+                row["pinned"] = bool(row["pinned"])
             return self.json(200, rows)
         if path == "/api/messages":
             with db() as c:
@@ -220,7 +226,8 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.trusted_host() or origin not in (None, f"http://127.0.0.1:{self.server.server_port}"):
             return self.json(403, {"error": "Доступен только локальный адрес."})
         path = urlsplit(self.path).path
-        if path not in ("/api/entries", "/api/messages", "/api/import", "/api/cloud/chat", "/api/cloud/settings", "/api/graph/choose"):
+        if path not in ("/api/entries", "/api/entries/pin", "/api/messages", "/api/import",
+                        "/api/cloud/chat", "/api/cloud/settings", "/api/graph/choose"):
             return self.json(404, {"error": "Маршрут не найден."})
         if self.headers.get_content_type() != "application/json":
             return self.json(415, {"error": "Ожидается JSON."})
@@ -241,6 +248,11 @@ class Handler(SimpleHTTPRequestHandler):
                 body.encode("utf-8")
                 model = clean(value.get("model"), 160)
                 return self.cloud_chat(model, body, value.get("allow_paid"), memory_ids(value.get("memory_ids", [])))
+            if path == "/api/entries/pin":
+                entry_id, pinned = value.get("id"), value.get("pinned")
+                if type(entry_id) is not int or not 1 <= entry_id < (1 << 63) or type(pinned) is not bool:
+                    return self.json(400, {"error": "Укажите номер записи и состояние закрепления."})
+                return self.update_entry_pin(entry_id, pinned)
             if path == "/api/graph/choose":
                 source, target = value.get("source_id"), value.get("target_id")
                 title = clean(value.get("title"), 4000)
@@ -277,12 +289,24 @@ class Handler(SimpleHTTPRequestHandler):
                 before = wiki_graph.edge_pairs(c)
                 trace = wiki_graph.delta(before, wiki_graph.rebuild(c))
                 row = {"id": row_id, "category": category, "title": title, "body": body, "demo": False,
-                       "trace": trace}
+                       "trace": trace, "pinned": False}
             else:
                 row_id = c.execute("INSERT INTO messages(body) VALUES(?)", (body,)).lastrowid
                 save_matches(c, row_id, matches)
                 row = messages_with_matches(c, row_id)[0]
         return self.json(201, row)
+
+    def update_entry_pin(self, entry_id, pinned):
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            exists = c.execute("SELECT 1 FROM entries WHERE id=?", (entry_id,)).fetchone() is not None
+            if exists and pinned:
+                c.execute("INSERT OR IGNORE INTO entry_pins(entry_id) VALUES(?)", (entry_id,))
+            elif exists:
+                c.execute("DELETE FROM entry_pins WHERE entry_id=?", (entry_id,))
+        if not exists:
+            return self.json(404, {"error": "Запись не найдена."})
+        return self.json(200, {"id": entry_id, "pinned": pinned})
 
     def update_cloud_settings(self, data):
         try:

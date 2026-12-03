@@ -1,6 +1,7 @@
 /** Pure helpers for grouping actual user records rather than decorative dots. */
 export type Entry = {
  id:number;category:string;title:string;body:string;demo:boolean;
+ pinned?:boolean;
  import_source?:string|null;import_path?:string|null;
 };
 export type Edge = {source_id:number;target_id:number;kind:'wiki'};

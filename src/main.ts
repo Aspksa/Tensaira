@@ -3,7 +3,7 @@ import {paintChatProse} from './chat-prose';
 import {animateMapLayer,makeWave,type BeamRoute} from './map-motion';
 import {matchChatMemory,type MemoryHit} from './memory-match';
 import {byCategory,buckets,sourceBucket,type Entry,type Edge,type Unresolved,type Graph} from './atlas-data';
-import {skyPoint,starPoint,clusterNodes,noise,shot} from './constellation';
+import {skyPoint,starPoint,clusterNodes,noise,shot,mapTier,cameraFrame,cloudChoreography,nebulaShape} from './constellation';
 const groups = [
  ['Память','#e7b471'],['Знания','#68dbce'],['Навыки','#75a9f4'],['Опыт','#c692ed'],
  ['Личность','#63dccc'],['Документы','#8cc3e9'],['Проекты','#e9b377'],['Решения','#91cfaf'],
@@ -40,8 +40,9 @@ let chatRoutes:SVGGElement|undefined;
 let openedTrace:{id:number;time:number}|null=null;
 let graphEpoch=0,graphState:'loading'|'ready'|'error'='loading';
 const searchIndex=new WeakMap<Entry,string>();
-let camera:SVGGElement|undefined;
-const LABEL_ZOOM=1.55, MAX_ZOOM=2.35;
+let camera:SVGGElement|undefined,farSky:SVGGElement|undefined,nearSky:SVGGElement|undefined;
+let flightTo:number|null=null,flightPoint:readonly [number,number]|null=null;
+const MAX_ZOOM=2.35;
 const mapPane=el('mapPane'), expand=el<HTMLButtonElement>('expandMap');
 const chatForm=el<HTMLFormElement>('chat'), chatField=el<HTMLTextAreaElement>('message');
 const chatSubmit=el<HTMLButtonElement>('chatSubmit');
@@ -127,7 +128,8 @@ function selectRecord(id:number){
  if(!visible().some(x=>x.id===id)){
   groupFilter=null;category.value='';search.value='';setFocusGroup(null);
  }
- selected=id;openedTrace={id,time:performance.now()};render();
+ selected=id;flightTo=id;panX=0;panY=0;zoom=Math.max(1.7,zoom);
+ openedTrace={id,time:performance.now()};render();
 }
 function renderRelations(entry:Entry,parent:HTMLElement){
  if(graphState==='loading')return;
@@ -176,6 +178,23 @@ function renderRelations(entry:Entry,parent:HTMLElement){
   }
   if(issues.length>60)html('p','И ещё '+(issues.length-60),details);
  }
+}
+function addPinControl(entry:Entry,parent:HTMLElement){
+ if(entry.demo)return;
+ const pin=html('button',entry.pinned?'★ Закреплено':'☆ Закрепить',parent);
+ pin.type='button';pin.className='record-pin';pin.setAttribute('aria-pressed',String(!!entry.pinned));
+ pin.onclick=async()=>{
+  pin.disabled=true;
+  const shouldFocus=document.activeElement===pin;
+  try{
+   const state=await api<{id:number;pinned:boolean}>('/api/entries/pin',{id:entry.id,pinned:!entry.pinned});
+   const row=entries.find(x=>x.id===state.id);
+   if(row)row.pinned=state.pinned;
+   const focused=shouldFocus&&document.activeElement===pin;
+   render();
+   if(focused)el(fullMap?'mapDetail':'detail').querySelector<HTMLButtonElement>('.record-pin')?.focus({preventScroll:true});
+  }catch(error){notice((error as Error).message);pin.disabled=false;}
+ };
 }
 function showImportSource(entry:Entry,parent:HTMLElement){
  const source=entry.import_path?'Импорт · '+entry.import_source+' / '+entry.import_path:entry.demo?'Встроенный пример':'Создана вручную';
@@ -320,9 +339,8 @@ function paintChatRoutes(){
   svgNode('circle',{r:2.9,class:'brain-port-dot'},g);
   svgNode('text',{x:0,y:-16,class:'brain-port','text-anchor':'middle'},g).textContent=name;
  };
- const replyAt=t.events.replying??t.events.answered;
- const sentAt=t.events.waiting;
- const persisted=t.events['saved-local']??t.events.answered;
+ const sent=t.events.waiting,received=t.events.replying??t.events.answered,saved=t.events['saved-local']??t.events.answered;
+ const {toModel:sentAt,fromModel:replyAt,toChat,toDisk:persisted}=cloudChoreography(traceStarted,t.ids.length,sent,received,saved);
  // Offset the return wire so its arrow never covers the original request.
  route('chat-in','M308 -78 C226 -86 137 -84 63 -27','gold',traceStarted,610,replyAt!==undefined||frozen);
  port(310,-78,'ЧАТ','gold');
@@ -332,22 +350,23 @@ function paintChatRoutes(){
    route('model-out','M-63 -27 C-137 -83 -226 -84 -300 -79','sky',sentAt,650,replyAt!==undefined||frozen);
   if(replyAt!==undefined){
    route('model-reply','M-302 -71 C-223 -30 -134 24 -61 14','sky',replyAt,560,frozen);
-   route('chat-reply','M61 14 C134 24 223 -30 301 -71','gold',replyAt+420,550,frozen);
+   route('chat-reply','M61 14 C134 24 223 -30 301 -71','gold',toChat!,550,frozen);
   }
  }
  if(persisted!==undefined){
   route('sqlite','M0 64 C-16 94 -16 143 0 174','mint',
-   replyAt===undefined?Math.max(persisted,traceStarted+530):Math.max(persisted,replyAt+850),520);
+   persisted,520);
   port(0,188,'НА ПК','mint');
  }
  if(!motionOff.matches&&!frozen){
-  waves.push(makeWave(layer,0,0,traceStarted+440,56,112,920));
+  waves.push(makeWave(layer,0,0,traceStarted+540,51,t.ids.length?119:91,690));
+  if(t.ids.length>1)waves.push(makeWave(layer,0,0,traceStarted+620,45,95,610));
   if(replyAt!==undefined)waves.push(makeWave(layer,0,0,replyAt+430,50,100,800));
  }
  animateMapLayer(layer,paths,waves,motionOff);
 }
 function setFocusGroup(name:string|null){
- focusGroup=name;zoom=name?1.42:1;panX=0;panY=0;
+ focusGroup=name;flightTo=null;flightPoint=null;zoom=name?1.34:1;panX=0;panY=0;
 }
 function focus(name:string){
 
@@ -358,8 +377,14 @@ function focus(name:string){
 function updateCamera(){
  if(!camera)return;
  const index=groups.findIndex(([name])=>name===focusGroup);
- const {x:cx,y:cy}=index<0?{x:0,y:0}:skyPoint(index);
- camera.style.transform='translate('+panX+'px,'+panY+'px) scale('+zoom+') translate('+(-cx)+'px,'+(-cy)+'px)';
+ const anchor=index<0?{x:0,y:0}:skyPoint(index);
+ const [x,y]=flightPoint??[anchor.x,anchor.y];
+ const frame=cameraFrame(zoom,x,y,panX,panY);
+ const scaleAtCenter=(layer:SVGGElement|undefined,pose:{x:number;y:number;zoom:number})=>{
+  if(layer)layer.style.transform='translate('+pose.x+'px,'+pose.y+'px) scale('+pose.zoom+')';
+ };
+ scaleAtCenter(camera,frame.scene);scaleAtCenter(farSky,frame.far);scaleAtCenter(nearSky,frame.near);
+ mapPane.classList.toggle('map-flying',flightTo!==null&&!drag);
  mapPane.classList.toggle('is-movable',zoom>1);
 }
 function coordinateScale(){
@@ -382,7 +407,7 @@ function renderMapDetail(){
  const close=html('button','×',top);
  close.type='button';close.setAttribute('aria-label','Закрыть запись');
  close.onclick=()=>{selected=null;render();expand.focus()};
- html('h3',item.title,panel);showImportSource(item,panel);html('p',item.body,panel);renderRelations(item,panel);
+ html('h3',item.title,panel);addPinControl(item,panel);showImportSource(item,panel);html('p',item.body,panel);renderRelations(item,panel);
 }
 function watchDirectory(target:HTMLButtonElement,locate:()=>SVGElement|null){
  const refresh=()=>locate()?.classList.toggle('is-previewed',target.matches(':hover,:focus-visible'));
@@ -396,23 +421,25 @@ function makeNightSky(defs:SVGDefsElement){
   {x:270,y:558,rx:287,ry:102,angle:-29,light:'#94476c',opacity:.15},
  ];
  const horizon=svgNode('g',{class:'constellation-backdrop','aria-hidden':'true','pointer-events':'none'});
+ farSky=svgNode('g',{class:'parallax-layer sky-far'},horizon);
+ nearSky=svgNode('g',{class:'parallax-layer sky-near'},horizon);
  for(const [i,n] of nebulae.entries()){
   const fog=svgNode('radialGradient',{id:'horizon-nebula-'+i},defs);
   for(const [offset,strength] of [[0,1],[.31,.55],[.66,.19],[1,0]])
    svgNode('stop',{offset:(offset*100)+'%','stop-color':n.light,'stop-opacity':n.opacity*strength},fog);
   svgNode('ellipse',{cx:n.x,cy:n.y,rx:n.rx,ry:n.ry,transform:'rotate('+n.angle+' '+n.x+' '+n.y+')',
-   fill:'url(#horizon-nebula-'+i+')'},horizon);
+   fill:'url(#horizon-nebula-'+i+')'},farSky);
  }
  for(let layer=0;layer<3;layer++){
   const path=Array.from({length:92},(_,j)=>{
-   const i=j+layer*127, x=shot(noise(i*3)*758),y=shot(noise(i*3+401)*676);
+   const i=j+layer*127, x=shot(noise(i*3)*922-83),y=shot(noise(i*3+401)*844-84);
    return 'M'+x+' '+y+'h'+(.17+noise(i+621)*1.1).toFixed(1);
   }).join(' ');
-  svgNode('path',{class:'cosmic-dust dust-'+layer,d:path},horizon);
+  svgNode('path',{class:'cosmic-dust dust-'+layer,d:path},layer===2?nearSky:farSky);
  }
  for(let i=0;i<24;i++){
   const x=shot(noise(i+487)*745+7),y=shot(noise(i+681)*650+10),bright=noise(i+829)>.73;
-  const star=svgNode('g',{class:bright?'distant-flare':'distant-pin',transform:'translate('+x+' '+y+')'},horizon);
+  const star=svgNode('g',{class:bright?'distant-flare':'distant-pin',transform:'translate('+x+' '+y+')'},nearSky);
   if(bright)svgNode('path',{d:'M-2.8 0h5.6 M0 -2.8v5.6',class:'distant-ray'},star);
   svgNode('circle',{r:bright?1.18:.57,class:'deep-star'},star);
  }
@@ -440,9 +467,10 @@ function renderDirectory(all:Map<string,Entry[]>,filtered:Map<string,Entry[]>){
   watchDirectory(btn,()=>svg.querySelector<SVGElement>('[data-name="'+name+'"]'));
   if(category.value!==name&&picked?.category!==name)return;
   const subset=filtered.get(name)||[], list=html('div','',directory);list.className='directory-sample';
-  const shortlist=picked?.category===name?[picked,...subset.filter(row=>row.id!==picked.id)].slice(0,7):subset.slice(0,7);
+  const ordered=[...subset.filter(row=>row.pinned),...subset.filter(row=>!row.pinned)];
+  const shortlist=picked?.category===name?[picked,...ordered.filter(row=>row.id!==picked.id)].slice(0,7):ordered.slice(0,7);
   for(const entry of shortlist){
-   const record=html('button',entry.title,list);record.type='button';record.dataset.directoryKey='note-'+entry.id;
+   const record=html('button',(entry.pinned?'★ ':'')+entry.title,list);record.type='button';record.dataset.directoryKey='note-'+entry.id;
    record.setAttribute('aria-pressed',String(selected===entry.id));record.title=entry.title;
    record.onclick=()=>selectRecord(entry.id);
    watchDirectory(record,()=>svg.querySelector<SVGElement>('[data-key="star-'+entry.id+'"]'));
@@ -502,7 +530,7 @@ function draw(){
   const pivot=svgNode('g',{transform:'translate(380 331)'});
   camera=svgNode('g',{class:'map-camera'},pivot);
  }
- const g=camera;g.replaceChildren();updateCamera();
+ const g=camera;g.replaceChildren();
  const labelSpecs:Array<{x:number;y:number;theta:number;item:Entry;color:string;picked:boolean}> = [];
  svgNode('circle',{r:118,fill:'url(#halo)','pointer-events':'none'},g);
  const scaffold=svgNode('g',{class:'constellation-scaffold','aria-hidden':'true','pointer-events':'none'},g);
@@ -510,7 +538,8 @@ function draw(){
  const wireCast=svgNode('g',{class:'atlas-link-cast','pointer-events':'none','aria-hidden':'true'},edgeLayer);
  const clusterLayer=svgNode('g',{class:'constellation-sky'},g);
  const positions=new Map<number,readonly [number,number]>();
- const detailZoom=zoom>=LABEL_ZOOM;
+ const tier=mapTier(zoom),detailZoom=tier==='names', overview=tier==='overview';
+ mapPane.dataset.zoomTier=tier;
  let renderedGroups=0;
  for(const [i,[name]] of groups.entries()){
   const inGroup=grouped.get(name)||[];
@@ -522,11 +551,17 @@ function draw(){
   const area=svgNode('g',{class:'constellation'+(dim?' is-dim':'')+(category.value===name?' is-active':''),
    'data-count':count,'data-name':name,transform:'translate('+x+' '+y+')'},clusterLayer);
   area.style.setProperty('--sector',color);
-  const sparse=category.value===name||detailZoom;
-  const {chosen,remaining}=clusterNodes(inGroup,priority,sparse&&!dim);
+  const scoped=!!search.value.trim()||!!groupFilter;
+  const compact=overview&&!scoped;
+  const sparse=detailZoom&&!dim;
+  const {chosen,remaining}=clusterNodes(inGroup,priority,sparse,compact);
   const glowSize=clampConstellation(count);
-  svgNode('ellipse',{rx:glowSize*1.74,ry:glowSize*1.23,transform:'rotate('+(-28+i*13)+')',
-   fill:'url(#cluster-light-'+i+')',class:'constellation-nebula','pointer-events':'none'},area);
+  const gas=nebulaShape(i,count);
+  const clouds=svgNode('g',{class:'constellation-gas',transform:'rotate('+gas.tilt+')','pointer-events':'none','aria-hidden':'true'},area);
+  for(const [j,lobe] of gas.lobes.entries()){
+   svgNode('ellipse',{cx:lobe.x,cy:lobe.y,rx:lobe.rx,ry:lobe.ry,fill:'url(#cluster-light-'+i+')',
+    class:'constellation-nebula lobe-'+j},clouds);
+  }
   const axis=Math.atan2(y,x);
   const sx=62*Math.cos(axis),sy=62*Math.sin(axis),tx=x-10*Math.cos(axis),ty=y-10*Math.sin(axis);
   svgNode('path',{d:'M'+sx+' '+sy+' Q'+(x*.56+y*.09)+' '+(y*.66-x*.07)+' '+tx+' '+ty,
@@ -542,23 +577,26 @@ function draw(){
    const star=svgNode('g',{class:'point constellation-star'+(faint?' record-dim':'')+
     (picked?' picked':'')+(isRelated?' related':'')+(isTraced?' is-traced':''),
     transform:'translate('+shot(point.x)+' '+shot(point.y)+')','data-key':'star-'+item.id},points);
-   const r=picked?6.0:isTraced?4.9:isRelated?4.7:2.25+point.shine*1.55;
+   const pinned=!!item.pinned&&!item.demo;
+   star.classList.toggle('is-pinned',pinned);
+   const r=picked?6.6:pinned?5.8:isTraced?4.9:isRelated?4.7:2.25+point.shine*1.55;
    svgNode('circle',{r:9,fill:'transparent'},star);
    svgNode('circle',{r:r*3.4,fill:'url(#cluster-light-'+i+')','pointer-events':'none'},star);
    svgNode('circle',{r,class:'star-fill'},star);
    svgNode('circle',{r:r*.39,class:'star-heart'},star);
    if(picked||isTraced)svgNode('circle',{r:r+4,class:'trace-halo'+(animateTrace?' pulse-once':'')},star);
    if(picked)svgNode('path',{d:'M-19 0h6M13 0h6M0 -19v6M0 13v6',class:'selection-ray','pointer-events':'none'},star);
+   if(pinned)svgNode('path',{d:'M0 -8L8 0L0 8L-8 0Z',class:'pinned-diamond','pointer-events':'none'},star);
    svgNode('title',{},star).textContent=item.title;
    if(picked||isTraced||isRelated||(sparse&&!dim&&j<5))
     labelSpecs.push({x:px,y:py,theta:Math.atan2(point.y,point.x),item,color,picked});
-   active(star,item.title,()=>{
+   active(star,item.title+(pinned?' · закреплено':''),()=>{
     selectRecord(item.id);svg.querySelector<SVGElement>('[data-key="star-'+item.id+'"]')?.focus({preventScroll:true});
    });
    for(const event of ['pointerenter','focus'])star.addEventListener(event,()=>line.classList.add('is-hover'));
    for(const event of ['pointerleave','blur'])star.addEventListener(event,()=>line.classList.remove('is-hover'));
   });
-  if(remaining.length){
+  if(remaining.length&&!compact){
    const bySource=buckets(remaining,3);
    bySource.forEach((bucket,j)=>{
     const a=axis+j*1.4-.7,dist=glowSize+9,bx=Math.cos(a)*dist,by=Math.sin(a)*dist;
@@ -583,6 +621,10 @@ function draw(){
   svgNode('circle',{r:11,class:'anchor-orbit'},cluster);
   svgNode('circle',{r:4.7,class:'anchor-star'},cluster);
   svgNode('text',{x:0,y:-(glowSize*.42+17),'text-anchor':'middle',class:'constellation-caption'},cluster).textContent=name;
+  if(compact){
+   svgNode('circle',{r:16+Math.min(12,Math.log2(count+1)),class:'overview-orbit','pointer-events':'none'},cluster);
+   svgNode('text',{x:0,y:36,'text-anchor':'middle',class:'overview-count','pointer-events':'none'},cluster).textContent=String(count);
+  }
   active(cluster,'Созвездие '+name+' · '+count,()=>{
    focus(name);svg.querySelector<SVGElement>('[data-sector="'+name+'"]')?.focus({preventScroll:true});
   });
@@ -590,25 +632,33 @@ function draw(){
  // Existing record links are present as a fine mesh; focus restores directed contrast.
  const mesh=svgNode('g',{class:'constellation-mesh','aria-hidden':'true','pointer-events':'none'},scaffold);
  let meshCount=0;
- if(!focused){
+ if(detailZoom&&!focused){
   for(const [id,point] of positions){
    for(const edge of edgesById.get(id)||[]){
     if(edge.source_id!==id||meshCount>=170)continue;
     const target=positions.get(edge.target_id);if(!target)continue;
+    const dx=target[0]-point[0],dy=target[1]-point[1],distance=Math.hypot(dx,dy);
+    if(distance<14)continue;
     ++meshCount;
-    svgNode('line',{x1:point[0],y1:point[1],x2:target[0],y2:target[1],class:'constellation-known-wire'},mesh);
+    svgNode('line',{x1:point[0]+dx*4/distance,y1:point[1]+dy*4/distance,
+     x2:target[0]-dx*7/distance,y2:target[1]-dy*7/distance,class:'constellation-known-wire',
+     'marker-end':'url(#relationArrow)'},mesh);
    }
   }
  }
+
  if(trace?.kind==='chat'&&trace.ids.length){
+  const timing=cloudChoreography(traceStarted,trace.ids.length);
   const searchLayer=svgNode('g',{class:'brain-memory-layer','pointer-events':'none','aria-hidden':'true'},g);
   const readings:BeamRoute[]=[];
   const waves:ReturnType<typeof makeWave>[]=[];
   trace.ids.forEach((id,i)=>{
    const pos=positions.get(id);if(!pos)return;
    const [x,y]=pos;
-   const d='M'+x*.43+' '+y*.43+' Q'+(x*.72-y*.11)+' '+(y*.72+x*.11)+' '+x+' '+y;
-   const start=traceStarted+470+i*83;
+   const len=Math.hypot(x,y)||1,radial=52/len;
+   const d='M'+x*radial+' '+y*radial+' Q'+(x*.72-y*.125)+' '+(y*.72+x*.125)+' '+x+' '+y;
+   const start=timing.startBranch(i);
+   svgNode('path',{d,class:'branch-backlight','pointer-events':'none'},searchLayer);
    const path=svgNode('path',{d,class:'brain-memory-link','data-memory-id':id},searchLayer);
    if(performance.now()-start<1240&&!motionOff.matches){
     readings.push({path,start,duration:510,size:.78});
@@ -732,16 +782,18 @@ function draw(){
  svgNode('circle',{r:30,class:'core-ripple core-ripple-delay'},work);
  svgNode('text',{x:0,y:37,'text-anchor':'middle',class:'core-label'},core).textContent=coreCaption[cloudPhase];
  active(core,'Ядро: общий вид',()=>{reset();svg.querySelector<SVGElement>('.core')?.focus({preventScroll:true})});
+ flightPoint=flightTo===null?null:positions.get(flightTo)??null;
+ updateCamera();
  el('counts').textContent=renderedGroups+' групп · '+list.length+' / '+sourceRows.length+' записей';
  el('mode').textContent=focused?'ФОКУС · СВЯЗИ: '+neighbors.length:
-  zoom===1?'ОБЩИЙ ВИД':Math.round(zoom*100)+'%'+(zoom>=LABEL_ZOOM?' · НАЗВАНИЯ':'');
+  tier==='overview'?'СОЗВЕЗДИЯ':(tier==='stars'?'ЗВЁЗДЫ':'НАЗВАНИЯ И СВЯЗИ')+' · '+Math.round(zoom*100)+'%';
 }
 function render(){
  draw();renderDirectory(byCategory(shownEntries()),byCategory(visible()));renderTrace(shownEntries());renderMapDetail();const detail=el('detail');detail.replaceChildren();detail.hidden=false;
  const entry=selectedEntry();
  if(entry){
   html('div',(entry.demo?'ПРИМЕР • ':'')+entry.category.toUpperCase(),detail).className='eyebrow';
-  html('h3',entry.title,detail);showImportSource(entry,detail);html('p',entry.body,detail);renderRelations(entry,detail);
+  html('h3',entry.title,detail);addPinControl(entry,detail);showImportSource(entry,detail);html('p',entry.body,detail);renderRelations(entry,detail);
   const back=html('button','Назад к списку',detail);back.type='button';back.onclick=()=>{if(trace?.kind!=='chat'){groupFilter=null;category.value=entry.category;setFocusGroup(entry.category)}selected=null;render()};return;
  }
  if(category.value||search.value.trim()){
@@ -763,7 +815,7 @@ function render(){
 function reset(){setTrace(null);setFocusGroup(null);groupFilter=null;category.value='';search.value='';selected=null;render()}
 function zoomBy(amount:number){
  zoom=Math.max(.85,Math.min(MAX_ZOOM,Math.round((zoom+amount)*100)/100));
- if(zoom<=1){panX=0;panY=0}
+ if(mapTier(zoom)==='overview'){panX=0;panY=0;flightTo=null;flightPoint=null;focusGroup=null}
  draw();
 }
 function finishDrag(e:PointerEvent){
@@ -841,9 +893,10 @@ function followChat(force=false){
 category.add(new Option('Все разделы',''));for(const [name] of groups){
  category.add(new Option(name,name));el<HTMLSelectElement>('entryCategory').add(new Option(name,name));el<HTMLSelectElement>('importCategory').add(new Option(name,name));
 }
-search.oninput=()=>{selected=null;render()};
+search.oninput=()=>{selected=null;flightTo=null;flightPoint=null;render()};
 category.onchange=()=>{selected=null;groupFilter=null;setFocusGroup(category.value||null);render()};
-el('in').onclick=()=>zoomBy(.15);el('out').onclick=()=>zoomBy(-.15);el('reset').onclick=reset;
+el('in').onclick=()=>zoomBy(mapTier(zoom)==='overview'?1.34-zoom:mapTier(zoom)==='stars'?1.72-zoom:.25);
+el('out').onclick=()=>zoomBy(zoom>1.8?-.25:mapTier(zoom)==='names'?1.34-zoom:1-zoom);el('reset').onclick=reset;
 svg.addEventListener('wheel',e=>{if(!e.ctrlKey&&!e.metaKey&&!fullMap)return;e.preventDefault();zoomBy(e.deltaY<0?.12:-.12)},{passive:false});
 el('new').onclick=()=>{el<HTMLSelectElement>('entryCategory').value=category.value||groups[0][0];dialog.showModal()};
 el('closeDialog').onclick=()=>dialog.close();

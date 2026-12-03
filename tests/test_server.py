@@ -96,6 +96,42 @@ class Flow(unittest.TestCase):
                 self.assertNotIn("memory_matches", rows[1])
                 self.assertEqual(rows[2]["memory_matches"][0]["id"], entry_id)
 
+    def test_pin_and_unpin_persist_across_restarts(self):
+        with tempfile.TemporaryDirectory() as data:
+            with run_server(data) as url:
+                self.assertTrue(all(row["pinned"] is False for row in request(url + "/api/entries")[1]))
+                status, entry = request(url + "/api/entries", {
+                    "title": "Избранное", "body": "Важная запись", "category": "Идеи",
+                })
+                self.assertEqual(status, 201)
+                self.assertIs(entry["pinned"], False)
+                entry_id = entry["id"]
+                pinned = {"id": entry_id, "pinned": True}
+                self.assertEqual(request(url + "/api/entries/pin", pinned), (200, pinned))
+                self.assertEqual(request(url + "/api/entries/pin", pinned), (200, pinned))
+            with run_server(data) as url:
+                rows = request(url + "/api/entries")[1]
+                self.assertEqual([row["id"] for row in rows if row["pinned"] is True], [entry_id])
+                unpinned = {"id": entry_id, "pinned": False}
+                self.assertEqual(request(url + "/api/entries/pin", unpinned), (200, unpinned))
+                self.assertEqual(request(url + "/api/entries/pin", unpinned), (200, unpinned))
+            with run_server(data) as url:
+                self.assertTrue(all(row["pinned"] is False for row in request(url + "/api/entries")[1]))
+
+    def test_pin_rejects_malformed_and_nonexistent_entries(self):
+        with tempfile.TemporaryDirectory() as data, run_server(data) as url:
+            for payload in ({"pinned": True}, {"id": 1}, {"id": False, "pinned": True},
+                            {"id": "1", "pinned": True}, {"id": 0, "pinned": True},
+                            {"id": 2**63, "pinned": True}, {"id": 1, "pinned": 1}):
+                with self.subTest(payload=payload), self.assertRaises(HTTPError) as err:
+                    request(url + "/api/entries/pin", payload)
+                self.assertEqual(err.exception.code, 400)
+            for pinned in (True, False):
+                with self.assertRaises(HTTPError) as err:
+                    request(url + "/api/entries/pin", {"id": 10000, "pinned": pinned})
+                self.assertEqual(err.exception.code, 404)
+            self.assertTrue(all(row["pinned"] is False for row in request(url + "/api/entries")[1]))
+
     def test_import_add_update_and_persistence(self):
         with tempfile.TemporaryDirectory() as data:
             first = {"source": "Роман", "category": "Документы",

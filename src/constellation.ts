@@ -10,12 +10,23 @@ export function skyPoint(index:number){
  const [x,y,color]=sky[index%sky.length];
  return {x,y,color};
 }
-export function clusterNodes(rows:Entry[],priority:Set<number>,detailed:boolean){
+export function clusterNodes(rows:Entry[],priority:Set<number>,detailed:boolean,overview=false){
  const normal=detailed?30:rows.length>14?14:Math.min(12,rows.length);
  const heads=rows.filter(row=>priority.has(row.id));
- const chosen=heads.concat(rows.filter(row=>!priority.has(row.id)).slice(0,Math.max(0,normal-heads.length)));
- const shown=new Set(chosen.map(row=>row.id));
- return {chosen,remaining:rows.filter(row=>!shown.has(row.id))};
+ const capacity=overview?Math.max(3,heads.length):Math.max(normal,heads.length);
+ const selected=new Set(heads.map(row=>row.id));
+ for(const row of rows){
+  if(selected.size>=capacity)break;
+  if(row.pinned&&!row.demo)selected.add(row.id);
+ }
+ if(!overview){
+  for(const row of rows){
+   if(selected.size>=capacity)break;
+   selected.add(row.id);
+  }
+ }
+ const chosen=heads.concat(rows.filter(row=>selected.has(row.id)&&!priority.has(row.id)));
+ return {chosen,remaining:rows.filter(row=>!selected.has(row.id))};
 }
 /** Stable variation in the background does not represent memory records. */
 export function noise(i:number){
@@ -32,3 +43,34 @@ export function starPoint(i:number,group:number,detailed:boolean){
  return {x:x*scale,y:y*scale,shine:noise(i*3+group*77)};
 }
 export const shot=(n:number)=>Math.round(n*10)/10;
+
+export function mapTier(zoom:number):'overview'|'stars'|'names'{
+ return zoom<1.23?'overview':zoom<1.58?'stars':'names';
+}
+export function cameraFrame(zoom:number,x:number,y:number,panX:number,panY:number){
+ const tx=panX-x*zoom,ty=panY-y*zoom;
+ return {
+  scene:{x:tx,y:ty,zoom},far:{x:tx*.092,y:ty*.092,zoom:1+(zoom-1)*.056},
+  near:{x:tx*.25,y:ty*.25,zoom:1+(zoom-1)*.17},
+ };
+}
+export function cloudChoreography(begin:number,hits:number,sent?:number,received?:number,saved?:number){
+ const launch=begin+610,startBranch=(index:number)=>launch+index*66;
+ const scanEnds=hits?startBranch(hits-1)+500:launch+90;
+ const toModel=sent===undefined?undefined:Math.max(sent,scanEnds+40);
+ const fromModel=received===undefined?undefined:Math.max(received,toModel===undefined?scanEnds:toModel+675);
+ const toChat=fromModel===undefined?undefined:fromModel+520;
+ const toDisk=saved===undefined?undefined:Math.max(saved,toChat===undefined?scanEnds+65:toChat+560);
+ return {startBranch,scanEnds,toModel,fromModel,toChat,toDisk};
+}
+export function nebulaShape(index:number,count:number){
+ const radius=Math.min(71,29+Math.log2(1+count)*6);
+ const tilt=-48+noise(index*11+248)*97;
+ const shapes=[
+  [[-12,-10,1.58,.71],[18,10,1.04,.61],[-23,13,.67,.91]],
+  [[1,0,1.35,1.16],[-13,4,.78,.62],[24,-9,.72,.52]],
+  [[-20,13,1.48,.57],[16,-6,1.24,.68],[5,-16,.71,.62]],
+  [[1,-10,1.46,.72],[-19,15,1.04,.66],[24,3,.69,.73]],
+ ];
+ return {tilt,lobes:shapes[index%shapes.length].map(([x,y,rx,ry])=>({x,y,rx:radius*rx,ry:radius*ry}))};
+}

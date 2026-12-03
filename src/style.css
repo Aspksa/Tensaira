@@ -425,3 +425,24 @@ p.conversation-empty{display:flex;align-items:center;min-height:0;margin:0;flex:
 #map .constellation-star:focus-visible .star-fill{stroke:#fff4d8;stroke-width:1.55;vector-effect:non-scaling-stroke}
 #map .constellation-anchor:focus-visible .anchor-orbit,#map .constellation-more:focus-visible .cluster-disc{stroke:#fff0d3;stroke-width:2}
 #map .core:focus-visible .core-aura{stroke:#fff0d3;stroke-width:2;opacity:.91}
+
+/* Motion layers share the camera timing but travel at different speeds. */
+.parallax-layer{transform-origin:380px 331px;transition:transform .28s cubic-bezier(.2,.68,.26,1)}
+.map-camera{transition-duration:.29s}
+.map-flying :is(.map-camera,.parallax-layer){transition-duration:.66s;transition-timing-function:cubic-bezier(.18,.72,.2,1)}
+.map-dragging :is(.map-camera,.parallax-layer){transition:none}
+.constellation-gas .lobe-0{opacity:.83}
+.constellation-gas .lobe-1{opacity:.48}
+.constellation-gas .lobe-2{opacity:.43}
+.overview-orbit{fill:none;stroke:var(--sector);stroke-width:.7;stroke-opacity:.33;stroke-dasharray:1.9 3.8}
+.overview-count{fill:var(--sector);opacity:.83;font:620 10px ui-monospace,monospace;paint-order:stroke;stroke:#0a0a11;stroke-width:3px}
+.map[data-zoom-tier=overview] .constellation-anchor .anchor-star{r:6.3}
+.map[data-zoom-tier=overview] .constellation-anchor .anchor-orbit{r:12.4}
+.constellation-star.is-pinned .star-fill{filter:drop-shadow(0 0 7px var(--sector))}
+.constellation-star.is-pinned .star-heart{fill:#fff6dd}
+.pinned-diamond{fill:none;stroke:#ffe3a8;stroke-width:.65;opacity:.87;vector-effect:non-scaling-stroke}
+.record-pin{border:0;background:transparent;color:#ceb594;padding:3px 0;font-size:.73rem}
+.record-pin:hover,.record-pin[aria-pressed=true]{color:#f9d59c}
+.brain-memory-link{opacity:.64;stroke:#ffe0a2}
+.branch-backlight{fill:none;stroke:#f6bf7c;stroke-width:4;stroke-linecap:round;opacity:.11;vector-effect:non-scaling-stroke}
+@media(prefers-reduced-motion:reduce){.map :is(.map-camera,.parallax-layer){transition:none!important}}
