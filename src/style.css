@@ -496,3 +496,12 @@ p.conversation-empty{display:flex;align-items:center;min-height:0;margin:0;flex:
 
 .atlas-directory .directory-journal{color:#e6c390;font-size:.73rem}
 .atlas-directory .directory-journal[aria-pressed=true]{color:#fff3d4;background:#443049}
+
+.chat-lesson-event{display:block;width:fit-content;margin-top:8px;padding:3px 6px;
+ color:#e4c28e;background:none;border-color:transparent;font-size:.73rem}
+.chat-matches .lesson-recalled{padding-left:8px;border-left:1px solid #6f5637;color:#e5d7c3}
+.lesson-drafts{white-space:normal;margin:9px 0}
+.lesson-drafts summary{cursor:pointer;color:var(--gold);font-size:.84rem}
+.lesson-drafts article{padding:9px 0}
+.lesson-drafts article h4{margin:3px 0;font-weight:600;overflow-wrap:anywhere}
+.lesson-drafts .lesson-draft-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:5px;font-size:.76rem}

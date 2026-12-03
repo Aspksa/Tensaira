@@ -109,9 +109,10 @@ def messages_with_matches(c, msg_id=None):
         return rows
     by_id = {row["id"]: row for row in rows}
     for ref in c.execute("""
-        SELECT m.message_id, e.id, e.title, e.category, d.source AS import_source, d.relative_path AS import_path
+        SELECT m.message_id, e.id, e.title, e.category, d.source AS import_source, d.relative_path AS import_path, l.takeaway AS lesson_takeaway
         FROM message_matches m JOIN entries e ON e.id=m.entry_id
         LEFT JOIN document_imports d ON d.entry_id=e.id
+        LEFT JOIN lessons l ON l.entry_id=e.id AND l.cancelled=0
     """ + (" WHERE m.message_id=?" if msg_id is not None else "") +
                          " ORDER BY m.message_id,m.ordinal", (msg_id,) if msg_id is not None else ()):
         ref = dict(ref)
@@ -205,6 +206,9 @@ class Handler(SimpleHTTPRequestHandler):
                 row["demo"] = bool(row["demo"])
                 row["pinned"] = bool(row["pinned"])
             return self.json(200, rows)
+        if path == "/api/lessons/pending":
+            with db() as c:
+                return self.json(200, lessons.pending(c))
         if path == "/api/messages":
             with db() as c:
                 c.execute("BEGIN")
@@ -232,7 +236,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.json(403, {"error": "Доступен только локальный адрес."})
         path = urlsplit(self.path).path
         if path not in ("/api/entries", "/api/entries/pin", "/api/messages", "/api/import",
-                        "/api/cloud/chat", "/api/cloud/settings", "/api/graph/choose", "/api/lessons"):
+                        "/api/cloud/chat", "/api/cloud/settings", "/api/graph/choose", "/api/lessons", "/api/lessons/review"):
             return self.json(404, {"error": "Маршрут не найден."})
         if self.headers.get_content_type() != "application/json":
             return self.json(415, {"error": "Ожидается JSON."})
@@ -250,6 +254,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.update_cloud_settings(value)
             if path == "/api/lessons":
                 return self.lesson_details(value)
+            if path == "/api/lessons/review":
+                return self.lesson_review(value)
             if path == "/api/cloud/chat":
                 body = clean(value.get("body"), 4000)
                 body.encode("utf-8")
@@ -306,18 +312,30 @@ class Handler(SimpleHTTPRequestHandler):
                        "trace": trace, "pinned": False}
             else:
                 row_id = c.execute("INSERT INTO messages(body) VALUES(?)", (body,)).lastrowid
-                event = None
                 if lesson_command:
                     event = lessons.observe(c, row_id, lesson_command)
-                    if event["state"] == "learned":
-                        wiki_graph.rebuild(c)
                 else:
                     save_matches(c, row_id, matches)
                     lessons.record_recall(c, row_id, matches)
+                    event = lessons.learn_from_text(c, row_id, body)
+                if event and event["state"] == "learned":
+                    wiki_graph.rebuild(c)
                 row = messages_with_matches(c, row_id)[0]
                 if event:
                     row["lesson_event"] = event
         return self.json(201, row)
+
+    def lesson_review(self, value):
+        key, action = value.get("draft_id"), value.get("action")
+        if (not isinstance(key, str) or len(key) != 64 or any(ch not in "0123456789abcdef" for ch in key)
+                or action not in ("approve", "dismiss")):
+            return self.json(400, {"error": "Выберите черновик урока и действие."})
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            result = lessons.review(c, key, action)
+            if result and result["entry_id"]:
+                wiki_graph.rebuild(c)
+        return self.json(200, result) if result else self.json(404, {"error": "Черновик уже обработан."})
 
     def lesson_details(self, value):
         entry_id, action = value.get("id"), value.get("action", "read")
@@ -383,7 +401,12 @@ class Handler(SimpleHTTPRequestHandler):
             ).fetchall()
             user_id = c.execute("INSERT INTO messages(body,role,model) VALUES(?, 'user', ?)", (body, model)).lastrowid
             lessons.record_recall(c, user_id, local_matches)
+            event = lessons.learn_from_text(c, user_id, body)
+            if event and event["state"] == "learned":
+                wiki_graph.rebuild(c)
             sent = dict(c.execute("SELECT * FROM messages WHERE id=?", (user_id,)).fetchone())
+            if event:
+                sent["lesson_event"] = event
         # Keep the recent cloud dialogue bounded; local-only notes and documents are excluded.
         remaining, history = 8000, []
         for row in previous:
