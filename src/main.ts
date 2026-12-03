@@ -10,7 +10,12 @@ const groups = [
  ['Идеи','#9084ed'],['Задачи','#9ebbe3'],['Истории','#e5a0ad'],['Связи','#66d6ba'],
 ] as const;
 type MemoryMatch=Pick<Entry,'id'|'title'|'category'|'import_source'|'import_path'>;
-type Message = {id:number;body:string;created_at:string;role?:'user'|'assistant';model?:string|null;memory_matches?:MemoryMatch[]};
+type LessonEvent={state:'pending'|'learned'|'known'|'cancelled';entry_id:number|null};
+type LessonRef={id:number;body:string;created_at:string};
+type Lesson={entry_id:number;situation:string;takeaway:string;cancelled:boolean;source_count:number;
+ sources:LessonRef[];recall_count:number;recalls:LessonRef[]};
+const isLessonCommand=(text:string)=>/^(?:(?:запомни )?урок|поправка) *:/iu.test(text.trim());
+type Message = {id:number;body:string;created_at:string;role?:'user'|'assistant';model?:string|null;memory_matches?:MemoryMatch[];lesson_event?:LessonEvent};
 type CloudSettings = {configured:boolean;storage:'windows'|'session';key_source:'windows'|'env'|'session'|'none';key_warning?:string|null;saved_model:string};
 type CatalogModel = {id:string;kind:string};
 type Catalog = CloudSettings & {models:string[];other_models?:CatalogModel[];total_models?:number;error?:string};
@@ -200,6 +205,57 @@ function addPinControl(entry:Entry,parent:HTMLElement){
   }catch(error){notice((error as Error).message);pin.disabled=false;}
  };
 }
+function showLesson(entry:Entry,parent:HTMLElement){
+ const panel=html('section','',parent);panel.className='lesson-journal';
+ html('span',entry.lesson==='cancelled'?'ДНЕВНИК · УРОК ОТМЕНЁН':'ДНЕВНИК · УРОК ТЭНСАЙРЫ',panel).className='eyebrow';
+ html('p',entry.body,panel).className='lesson-content';
+ const status=html('p','Читаю дневник…',panel);
+ const drawRefs=(title:string,total:number,rows:LessonRef[])=>{
+  const list=html('details','',panel);html('summary',title+' · '+total,list);
+  if(!total)html('p','Пока нет.',list);
+  if(total>rows.length)html('p','Последние '+rows.length+' сообщений.',list);
+  for(const row of rows){
+   const b=html('button','№'+row.id+' · '+row.created_at+' UTC',list);b.type='button';
+   html('p',row.body.length>170?row.body.slice(0,170)+'…':row.body,list);
+   b.onclick=()=>{
+    if(fullMap)setFullMap(false);
+    const message=document.getElementById('message-'+row.id);
+    if(message){message.tabIndex=-1;message.focus({preventScroll:true});message.scrollIntoView({block:'nearest'});}
+   };
+  }
+ };
+ void api<Lesson>('/api/lessons',{id:entry.id}).then(result=>{
+  if(!panel.isConnected)return;
+  status.remove();
+  drawRefs('Из каких сообщений',result.source_count,result.sources);
+  drawRefs('Вспомнила в чате',result.recall_count,result.recalls);
+  const control=html('button',result.cancelled?'Восстановить урок':'Отменить урок',panel);
+  control.type='button';control.className='lesson-toggle';
+  control.onclick=async()=>{
+   control.disabled=true;
+   try{
+    const updated=await api<Lesson>('/api/lessons',{id:entry.id,action:result.cancelled?'restore':'cancel'});
+    entries=entries.map(x=>x.id===entry.id?{...x,lesson:updated.cancelled?'cancelled':'active'}:x);
+    if(updated.cancelled&&trace?.kind==='chat'&&trace.ids.includes(entry.id)){
+     trace.ids=trace.ids.filter(id=>id!==entry.id);
+     trace.hits=trace.hits.filter(hit=>hit.id!==entry.id);
+     trace.count=Math.max(0,trace.count-1);
+    }
+    const restore=document.activeElement===control;
+    render();
+    if(restore){
+     const heading=el(fullMap?'mapDetail':'detail').querySelector('h3');
+     if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}
+    }
+    notice(updated.cancelled?'Урок остался в дневнике, но не участвует в поиске.':'Урок снова участвует в поиске.');
+   }catch(error){notice((error as Error).message);control.disabled=false;}
+  };
+ }).catch(error=>{if(panel.isConnected)status.textContent=(error as Error).message});
+}
+function showRecordText(entry:Entry,parent:HTMLElement){
+ if(entry.lesson)showLesson(entry,parent);
+ else{showImportSource(entry,parent);html('p',entry.body,parent);}
+}
 function showImportSource(entry:Entry,parent:HTMLElement){
  const source=entry.import_path?'Импорт · '+entry.import_source+' / '+entry.import_path:entry.demo?'Встроенный пример':'Создана вручную';
  html('p','Источник: '+source,parent).className='import-source';
@@ -295,8 +351,8 @@ function chatDestination(t:ChatTrace):string{
  case 'error':return (t.model?'Облачный ответ не завершён: ':'Не удалось сохранить сообщение: ')+(t.error||'ошибка.');
  }
 }
-function beginChatTrace(body:string,model:string):ChatTrace{
- const {hits,count}=matchChatMemory(body,entries);
+function beginChatTrace(body:string,model:string,command=false):ChatTrace{
+ const {hits,count}=command?{hits:[],count:0}:matchChatMemory(body,entries);
  const current:ChatTrace={kind:'chat',ids:hits.map(x=>x.id),hits,count,model,available:memoryAvailable,
   phase:model?'checking':'saving',historyCount:null,events:{}};
  selected=null;setFocusGroup(null);
@@ -412,7 +468,7 @@ function renderMapDetail(){
  const close=html('button','×',top);
  close.type='button';close.setAttribute('aria-label','Закрыть запись');
  close.onclick=()=>{selected=null;render();expand.focus()};
- html('h3',item.title,panel);addPinControl(item,panel);showImportSource(item,panel);html('p',item.body,panel);renderRelations(item,panel);
+ html('h3',item.title,panel);addPinControl(item,panel);showRecordText(item,panel);renderRelations(item,panel);
 }
 function watchDirectory(target:HTMLButtonElement,locate:()=>SVGElement|null){
  const refresh=()=>locate()?.classList.toggle('is-previewed',target.matches(':hover,:focus-visible'));
@@ -462,7 +518,7 @@ function renderDirectory(all:Map<string,Entry[]>,filtered:Map<string,Entry[]>){
  const picked=selectedEntry();
  groups.forEach(([name],index)=>{
   const rows=all.get(name)||[];
-  if(!rows.length&&category.value!==name)return;
+  if(!rows.length&&category.value!==name&&name!=='Опыт')return;
   const btn=html('button','',directory);
   btn.type='button';btn.className='directory-group';btn.dataset.directoryKey='group-'+index;
   btn.style.setProperty('--constellation',skyPoint(index).color);
@@ -471,6 +527,16 @@ function renderDirectory(all:Map<string,Entry[]>,filtered:Map<string,Entry[]>){
   btn.onclick=()=>focus(name);
   watchDirectory(btn,()=>svg.querySelector<SVGElement>('[data-name="'+name+'"]'));
   if(category.value!==name&&picked?.category!==name)return;
+  if(name==='Опыт'){
+   const count=rows.filter(row=>row.lesson).length;
+   const journal=html('button','✦ Уроки Тэнсайры · '+count,directory);
+   journal.className='directory-journal';journal.type='button';journal.dataset.directoryKey='journal';
+   journal.setAttribute('aria-pressed',String(groupFilter?.key==='lessons'));
+   journal.onclick=()=>{
+    search.value='';category.value='Опыт';selected=null;
+    groupFilter={key:'lessons',label:'Уроки Тэнсайры'};setFocusGroup('Опыт');render();
+   };
+  }
   const subset=filtered.get(name)||[], list=html('div','',directory);list.className='directory-sample';
   const ordered=[...subset.filter(row=>row.pinned),...subset.filter(row=>!row.pinned)];
   const shortlist=picked?.category===name?[picked,...ordered.filter(row=>row.id!==picked.id)].slice(0,7):ordered.slice(0,7);
@@ -584,6 +650,8 @@ function draw(){
     transform:'translate('+shot(point.x)+' '+shot(point.y)+')','data-key':'star-'+item.id},points);
    const pinned=!!item.pinned&&!item.demo;
    star.classList.toggle('is-pinned',pinned);
+   star.classList.toggle('lesson-star',!!item.lesson);
+   star.classList.toggle('lesson-cancelled',item.lesson==='cancelled');
    const r=picked?6.6:pinned?5.8:isTraced?4.9:isRelated?4.7:2.25+point.shine*1.55;
    svgNode('circle',{r:9,fill:'transparent'},star);
    svgNode('circle',{r:r*3.4,fill:'url(#cluster-light-'+i+')','pointer-events':'none'},star);
@@ -798,17 +866,17 @@ function render(){
  const entry=selectedEntry();
  if(entry){
   html('div',(entry.demo?'ПРИМЕР • ':'')+entry.category.toUpperCase(),detail).className='eyebrow';
-  html('h3',entry.title,detail);addPinControl(entry,detail);showImportSource(entry,detail);html('p',entry.body,detail);renderRelations(entry,detail);
+  html('h3',entry.title,detail);addPinControl(entry,detail);showRecordText(entry,detail);renderRelations(entry,detail);
   const back=html('button','Назад к списку',detail);back.type='button';back.onclick=()=>{if(trace?.kind!=='chat'){groupFilter=null;category.value=entry.category;setFocusGroup(entry.category)}selected=null;render()};return;
  }
  if(category.value||search.value.trim()){
   const list=visible();html('h3',groupFilter?.label||category.value||'Результаты поиска',detail);
-  if(!list.length)html('p','Записей не найдено.',detail);
+  if(!list.length)html('p',groupFilter?.key==='lessons'?'Уроков пока нет. Напишите в чате: «Урок: что случилось → какой вывод».':'Записей не найдено.',detail);
   const result=html('div','',detail);result.className='results';
   let shown=0;
   const next=()=>{
    for(const x of list.slice(shown,shown+60)){
-    const b=html('button',x.title,result);b.type='button';b.onclick=()=>selectRecord(x.id);
+    const b=html('button',x.title+(x.lesson==='cancelled'?' · отменён':''),result);b.type='button';b.onclick=()=>selectRecord(x.id);
    }
    shown+=60;
    more.hidden=shown>=list.length;
@@ -887,7 +955,8 @@ function showChatMatches(m:Message,parent:HTMLElement,autoOpen:boolean){
  for(const item of m.memory_matches){
   const row=html('li','',items);
   const control=html('button',item.title,row);control.type='button';
-  html('small',item.import_path?(item.import_source||'Файл')+' / '+item.import_path:item.category+' · локальная запись',row);
+  const lesson=entries.find(x=>x.id===item.id)?.lesson;
+  html('small',item.import_path?(item.import_source||'Файл')+' / '+item.import_path:lesson?'Урок Тэнсайры'+(lesson==='cancelled'?' · отменён':''):item.category+' · локальная запись',row);
   const match=evidence.find(hit=>hit.id===item.id);
   if(match)showMemoryEvidence(match,row);
   control.onclick=()=>{
@@ -1000,8 +1069,9 @@ function setCloudPhase(phase:CloudPhase){
 }
 function shortModel(model:string){return model.split('/').pop()||model}
 function updateChatControls(){
+ const lesson=isLessonCommand(chatField.value);
  const busy=!!cloudController||localSending;
- chatSubmit.textContent=cloudController?'Стоп':activeModel?'Отправить':'Сохранить';
+ chatSubmit.textContent=cloudController?'Стоп':lesson?'В дневник':activeModel?'Отправить':'Сохранить';
  chatSubmit.dataset.state=cloudController?'stop':activeModel?'send':'save';
  const empty=!chatField.value.trim();
  chatSubmit.dataset.empty=String(empty&&!cloudController);
@@ -1011,7 +1081,7 @@ function updateChatControls(){
  openSettings.disabled=busy;
  const mode=el('chatMode');mode.textContent=activeModel?shortModel(activeModel):'Локальная память';
  mode.title=activeModel;mode.dataset.mode=activeModel?'cloud':'local';
- chatNote.textContent=activeModel?'Cloud.ru · платный запрос · до 1 200 токенов':'Только на этом ПК';
+ chatNote.textContent=lesson?'Урок останется на этом ПК':activeModel?'Cloud.ru · платный запрос · до 1 200 токенов':'Только на этом ПК';
 }
 function settingsControls(){
  const status=el('keyState'), badge=el('keyBadge');
@@ -1207,12 +1277,23 @@ chatForm.onsubmit=async e=>{
  const body=chatField.value.trim();
  if(!body)return;
  followChat(true);
- const model=activeModel, current=beginChatTrace(body,model);
+ const command=isLessonCommand(body);
+ const model=command?'':activeModel, current=beginChatTrace(body,model,command);
  if(model){await cloudReply(body,model,current);return}
  localSending=true;updateChatControls();
  try{
   const message=await api<Message>('/api/messages',{body,memory_ids:current.ids});
   current.resultMessageId=message.id;rememberMessage(message);clearChatDraft();renderChat(message.id);chatProgress(current,'saved-local');
+  const event=message.lesson_event;
+  if(event?.state==='learned'&&event.entry_id!==null){
+   entries=await api<Entry[]>('/api/entries');refreshGraph().catch(()=>{});
+   category.value='Опыт';groupFilter={key:'lessons',label:'Уроки Тэнсайры'};setFocusGroup('Опыт');
+   selectRecord(event.entry_id);notice('Новый урок в дневнике Тэнсайры.');
+  }else if(event){
+   notice({pending:'Поправка отмечена. Ещё одно такое сообщение закрепит урок.',
+    known:'Источник добавлен к существующему уроку.',cancelled:'Урок отменён. Восстановить его можно в дневнике.',
+    learned:'Новый урок в дневнике Тэнсайры.'}[event.state]);
+  }
  }catch(err){
   chatProgress(current,'error',(err as Error).message);notice((err as Error).message);
  }finally{localSending=false;updateChatControls()}

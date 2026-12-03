@@ -16,6 +16,7 @@ import warnings
 import webbrowser
 
 import cloudru
+import lessons
 import wiki_graph
 from cloud_credentials import KeyStore
 
@@ -71,7 +72,7 @@ def init():
           entry_id INTEGER NOT NULL UNIQUE REFERENCES entries(id) ON DELETE CASCADE,
           PRIMARY KEY (source, relative_path)
         );
-        """ + wiki_graph.SCHEMA)
+        """ + wiki_graph.SCHEMA + lessons.SCHEMA)
         c.execute("BEGIN IMMEDIATE")
         columns = {row["name"] for row in c.execute("PRAGMA table_info(messages)")}
         if "role" not in columns:
@@ -97,6 +98,7 @@ def save_matches(c, msg_id, ids):
     c.executemany("""
         INSERT INTO message_matches(message_id,entry_id,ordinal)
         SELECT ?, id, ? FROM entries WHERE id=? AND demo=0
+          AND NOT EXISTS (SELECT 1 FROM lessons WHERE entry_id=entries.id AND cancelled=1)
     """, [(msg_id, ordinal, entry_id) for ordinal, entry_id in enumerate(ids)])
 
 
@@ -191,9 +193,12 @@ class Handler(SimpleHTTPRequestHandler):
                 rows = [dict(row) for row in c.execute("""
                     SELECT entries.*, document_imports.source AS import_source,
                            document_imports.relative_path AS import_path,
-                           entry_pins.entry_id IS NOT NULL AS pinned
+                           entry_pins.entry_id IS NOT NULL AS pinned,
+                           CASE WHEN lessons.entry_id IS NULL THEN NULL
+                                WHEN lessons.cancelled=1 THEN 'cancelled' ELSE 'active' END AS lesson
                     FROM entries LEFT JOIN document_imports ON document_imports.entry_id=entries.id
                     LEFT JOIN entry_pins ON entry_pins.entry_id=entries.id
+                    LEFT JOIN lessons ON lessons.entry_id=entries.id
                     ORDER BY entries.id
                 """)]
             for row in rows:
@@ -227,7 +232,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.json(403, {"error": "Доступен только локальный адрес."})
         path = urlsplit(self.path).path
         if path not in ("/api/entries", "/api/entries/pin", "/api/messages", "/api/import",
-                        "/api/cloud/chat", "/api/cloud/settings", "/api/graph/choose"):
+                        "/api/cloud/chat", "/api/cloud/settings", "/api/graph/choose", "/api/lessons"):
             return self.json(404, {"error": "Маршрут не найден."})
         if self.headers.get_content_type() != "application/json":
             return self.json(415, {"error": "Ожидается JSON."})
@@ -243,9 +248,13 @@ class Handler(SimpleHTTPRequestHandler):
                 raise ValueError()
             if path == "/api/cloud/settings":
                 return self.update_cloud_settings(value)
+            if path == "/api/lessons":
+                return self.lesson_details(value)
             if path == "/api/cloud/chat":
                 body = clean(value.get("body"), 4000)
                 body.encode("utf-8")
+                if lessons.PREFIX.match(body):
+                    return self.json(400, {"error": "Уроки сохраняются только в локальный дневник."})
                 model = clean(value.get("model"), 160)
                 return self.cloud_chat(model, body, value.get("allow_paid"), memory_ids(value.get("memory_ids", [])))
             if path == "/api/entries/pin":
@@ -276,6 +285,11 @@ class Handler(SimpleHTTPRequestHandler):
             body = clean(value.get("body"), 4000)
             if path == "/api/messages":
                 matches = memory_ids(value.get("memory_ids", []))
+                body.encode("utf-8")
+                try:
+                    lesson_command = lessons.parse(body)
+                except ValueError as exc:
+                    return self.json(400, {"error": str(exc)})
             if path == "/api/entries":
                 title, category = clean(value.get("title"), 100), value.get("category")
                 if category not in GROUPS:
@@ -292,9 +306,29 @@ class Handler(SimpleHTTPRequestHandler):
                        "trace": trace, "pinned": False}
             else:
                 row_id = c.execute("INSERT INTO messages(body) VALUES(?)", (body,)).lastrowid
-                save_matches(c, row_id, matches)
+                event = None
+                if lesson_command:
+                    event = lessons.observe(c, row_id, lesson_command)
+                    if event["state"] == "learned":
+                        wiki_graph.rebuild(c)
+                else:
+                    save_matches(c, row_id, matches)
+                    lessons.record_recall(c, row_id, matches)
                 row = messages_with_matches(c, row_id)[0]
+                if event:
+                    row["lesson_event"] = event
         return self.json(201, row)
+
+    def lesson_details(self, value):
+        entry_id, action = value.get("id"), value.get("action", "read")
+        if type(entry_id) is not int or not 1 <= entry_id < (1 << 63) or action not in ("read", "cancel", "restore"):
+            return self.json(400, {"error": "Укажите урок и действие."})
+        with db() as c:
+            c.execute("BEGIN" if action == "read" else "BEGIN IMMEDIATE")
+            if action != "read":
+                c.execute("UPDATE lessons SET cancelled=? WHERE entry_id=?", (int(action == "cancel"), entry_id))
+            data = lessons.read(c, entry_id)
+        return self.json(200, data) if data else self.json(404, {"error": "Урок не найден."})
 
     def update_entry_pin(self, entry_id, pinned):
         with db() as c:
@@ -348,6 +382,7 @@ class Handler(SimpleHTTPRequestHandler):
                 "SELECT role, body FROM messages WHERE model=? ORDER BY id DESC LIMIT 6", (model,)
             ).fetchall()
             user_id = c.execute("INSERT INTO messages(body,role,model) VALUES(?, 'user', ?)", (body, model)).lastrowid
+            lessons.record_recall(c, user_id, local_matches)
             sent = dict(c.execute("SELECT * FROM messages WHERE id=?", (user_id,)).fetchone())
         # Keep the recent cloud dialogue bounded; local-only notes and documents are excluded.
         remaining, history = 8000, []

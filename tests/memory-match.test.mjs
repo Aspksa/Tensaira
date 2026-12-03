@@ -67,3 +67,10 @@ test('локальный корпус переиспользуется для 50
  assert.equal(matchChatMemory('владивосток',rows).count,0);
  assert.equal(matchChatMemory('владивосток',[...rows,row(5000,'Владивосток','Планы')]).count,1);
 });
+
+test('отменённый урок не вспоминается, а восстановленный участвует в поиске',()=>{
+ const cancelled=row(10,'Путевой лист','Сверять топливо',{lesson:'cancelled'});
+ const rows=[cancelled];
+ assert.equal(matchChatMemory('топливо',rows).count,0);
+ assert.equal(matchChatMemory('топливо',[{...cancelled,lesson:'active'}]).hits[0].id,10);
+});

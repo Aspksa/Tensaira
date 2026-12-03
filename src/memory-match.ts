@@ -38,7 +38,7 @@ function indexCorpus(rows:readonly Entry[]){
  const cached=knownCorpora.get(rows);if(cached)return cached;
  const corpus:Corpus={exact:new Map(),forms:new Map(),size:0};
  for(const row of rows){
-  if(row.demo)continue;
+  if(row.demo||row.lesson==='cancelled')continue;
   corpus.size++;
   [row.title,row.body,row.import_path||'',row.import_source||''].forEach((value,field)=>{
    const seen=new Set<string>();

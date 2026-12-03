@@ -1,7 +1,7 @@
 /** Pure helpers for grouping actual user records rather than decorative dots. */
 export type Entry = {
  id:number;category:string;title:string;body:string;demo:boolean;
- pinned?:boolean;
+ pinned?:boolean;lesson?:'active'|'cancelled'|null;
  import_source?:string|null;import_path?:string|null;
 };
 export type Edge = {source_id:number;target_id:number;kind:'wiki'};
@@ -31,6 +31,7 @@ export function densityLayout(groups:ReadonlyArray<readonly [string,string]>,row
  });
 }
 export function sourceBucket(entry:Entry){
+ if(entry.lesson)return {key:'lessons',label:'Уроки Тэнсайры'};
  const file=entry.import_path;
  if(!file)return {key:'notes',label:'Записи'};
  const segments=file.split('/');segments.pop();
@@ -45,7 +46,7 @@ export function buckets(entries:Entry[],limit=6):Bucket[]{
   const known=bySource.get(key);
   if(known)known.items.push(entry);else bySource.set(key,{key,label,items:[entry]});
  }
- const list=[...bySource.values()].sort((a,b)=>b.items.length-a.items.length||a.label.localeCompare(b.label,'ru'));
+ const list=[...bySource.values()].sort((a,b)=>Number(b.key==='lessons')-Number(a.key==='lessons')||b.items.length-a.items.length||a.label.localeCompare(b.label,'ru'));
  if(list.length<=limit)return list;
  return [...list.slice(0,limit-1),{key:'more',label:'Другие группы',items:list.slice(limit-1).flatMap(x=>x.items)}];
 }
