@@ -179,7 +179,6 @@
 .trace-halo{fill:none;stroke:#ffcf7e;stroke-width:1.5;pointer-events:none;vector-effect:non-scaling-stroke}
 .trace-halo.pulse-once,.memory-tracing .core-aura{animation:memory-beacon 1.65s ease-out}
 .memory-tracing .core-aura{transform-origin:0 0;stroke:#ffcf7e}
-.trace-particle{fill:#fff1cf;pointer-events:none}
 .atlas-relation.trace-new{stroke:#ffcf7e;stroke-dasharray:none;opacity:1}
 @keyframes memory-beacon{0%,100%{opacity:1;transform:scale(1)}45%{opacity:.55;transform:scale(1.38)}}
 @media(prefers-reduced-motion:reduce){.trace-halo.pulse-once,.memory-tracing .core-aura{animation:none}}
@@ -208,9 +207,21 @@
 .brain-port-dot{fill:var(--wire,#ffcf7e)}
 .brain-port{fill:var(--wire,#ffcf7e);stroke:#0b0c12;stroke-width:4.5px;letter-spacing:1px}
 .brain-memory-link{fill:none;stroke:#eec58a;opacity:.46;stroke-width:1.15;stroke-dasharray:2 3;vector-effect:non-scaling-stroke}
-.brain-packet{fill:#fff6e3;filter:drop-shadow(0 0 4px #ffcf7e)}
-.brain-tail{filter:none;fill:#ffd396}
 .brain-wave{fill:none;stroke:#ffcf7e;stroke-width:1.2;vector-effect:non-scaling-stroke}
-.brain-packet.sky{fill:#d9f6ff;filter:drop-shadow(0 0 4px #82d4ef)}
-.brain-packet.mint{fill:#daffea;filter:drop-shadow(0 0 4px #a4e7c8)}
-.brain-packet.brain-tail{filter:none}
+
+/* Each event carries one connected beam, not a row of separate dots. */
+.brain-action-layer,.energy-beam{pointer-events:none}
+.brain-action-layer .mint,.energy-beam.mint{--energy:#9df2c9;--energy-core:#f0fff8;--wire:#a4e7c8}
+.brain-action-layer .violet,.energy-beam.violet{--energy:#d6a6ff;--energy-core:#f9ecff;--wire:#d6a6ff}
+.energy-beam{--energy:#ffce7e;--energy-core:#fff7df}
+.energy-beam.sky{--energy:#8ddfff;--energy-core:#e7fbff}
+.energy-tail{fill:none;stroke:var(--energy);stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+.energy-tail.tail-0{stroke-width:.7;opacity:.3}
+.energy-tail.tail-1{stroke-width:1.75;opacity:.43}
+.energy-tail.tail-2{stroke-width:3;opacity:.63}
+.energy-tail.tail-3{stroke-width:4.5;opacity:.87;filter:drop-shadow(0 0 3px var(--energy))}
+.energy-halo{fill:var(--energy);opacity:.28;filter:blur(4px)}
+.energy-glow{fill:var(--energy);opacity:.77;filter:drop-shadow(0 0 4px var(--energy))}
+.energy-core{fill:var(--energy-core)}
+.brain-action-path{fill:none;stroke:var(--wire,#d6a6ff);stroke-width:1.1;stroke-dasharray:3 4;opacity:.54;vector-effect:non-scaling-stroke}
+.brain-action-path.is-link{stroke-opacity:0}

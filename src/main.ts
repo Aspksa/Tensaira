@@ -1,5 +1,5 @@
 import './style.css';
-import {animateMapLayer,makeWave} from './map-motion';
+import {animateMapLayer,makeWave,type BeamRoute} from './map-motion';
 import {matchChatMemory,type MemoryHit} from './memory-match';
 import {byCategory,buckets,densityLayout,sourceBucket,type Entry,type Edge,type Unresolved,type Graph} from './atlas-data';
 const groups = [
@@ -31,9 +31,10 @@ type ChatTrace={kind:'chat';ids:number[];hits:MemoryHit[];count:number;model:str
  available:boolean;historyCount:number|null;error?:string;received?:boolean;
  events:Partial<Record<ChatTracePhase,number>>};
 type Trace=ChatTrace|
- {kind:'change';label:string;origin:string;ids:number[];delta:Delta;summary?:string};
+ {kind:'change';action:'save'|'import'|'link';label:string;origin:string;ids:number[];delta:Delta;summary?:string};
 let trace:Trace|null=null,traceStarted=0, memoryReady=false, memoryAvailable=false;
 let chatRoutes:SVGGElement|undefined;
+let openedTrace:{id:number;time:number}|null=null;
 let graphEpoch=0,graphState:'loading'|'ready'|'error'='loading';
 const searchIndex=new WeakMap<Entry,string>();
 let camera:SVGGElement|undefined;
@@ -123,7 +124,7 @@ function selectRecord(id:number){
  if(!visible().some(x=>x.id===id)){
   groupFilter=null;category.value='';search.value='';setFocusGroup(null);
  }
- selected=id;render();
+ selected=id;openedTrace={id,time:performance.now()};render();
 }
 function renderRelations(entry:Entry,parent:HTMLElement){
  if(graphState==='loading')return;
@@ -161,7 +162,7 @@ function renderRelations(entry:Entry,parent:HTMLElement){
      try{
       const data=await api<{trace:Delta}>('/api/graph/choose',{source_id:entry.id,target_id:id,title:issue.title});
       setFocusGroup(null);
-      setTrace({kind:'change',label:'Выбор записи',origin:'Подтверждена связь для [['+issue.title+']]',ids:[entry.id,id],delta:data.trace});
+      setTrace({kind:'change',action:'link',label:'Выбор записи',origin:'Подтверждена связь для [['+issue.title+']]',ids:[entry.id,id],delta:data.trace});
       await refreshGraph();
       const heading=el(fullMap?'mapDetail':'detail').querySelector('h3');
       if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true})}
@@ -184,7 +185,7 @@ demoToggle.onchange=()=>{
  render();
 };
 function setTrace(next:Trace|null){
- trace=next;traceStarted=performance.now();
+ trace=next;traceStarted=performance.now();openedTrace=null;
  const details=el<HTMLDetailsElement>('memoryTrace');
  const summary=next?.kind==='chat'?'След работы · сообщение из чата':next?'След работы · '+next.label:'След работы';
  el('traceSummary').textContent=summary;
@@ -299,7 +300,7 @@ function paintChatRoutes(){
  el('brainStatusText').textContent=phaseCaption[t.phase];
  el('brainMatchCount').textContent=t.available?'Память · '+t.count+' совп.':'Память недоступна';
  const frozen=t.phase==='error'||t.phase==='stopped';
- const paths:Array<{path:SVGPathElement;start:number;duration:number}>=[];
+ const paths:BeamRoute[]=[];
  const waves:ReturnType<typeof makeWave>[]=[];
  const route=(name:string,d:string,color:string,start:number,duration:number,quiet=false)=>{
   const attrs={d,class:'brain-route '+color+(quiet?' quiet':''),'data-route':name};
@@ -489,10 +490,7 @@ function draw(){
    if(detailZoom&&(!focused||picked||isRelated)&&(!focusGroup||focusGroup===name||isRelated))
     labelSpecs.push({x,y,theta,item,color,picked});
    const line=svgNode('path',{d,class:'record-link'+(dim?' record-dim':'')+(picked?' picked':'')},routes);
-   if(picked&&!motionOff.matches&&!neighbors.length){
-    const pulse=svgNode('circle',{r:2.2,fill:color,class:'signal'},routes);
-    svgNode('animateMotion',{path:d,dur:'2.8s',repeatCount:'indefinite'},pulse);
-   }
+
    for(const kind of (pinned?['star','pin']:['star'])){
     const node=svgNode('g',{class:(kind==='star'?'point':'orbit-pin')+(dim?' record-dim':'')+(picked?' picked':'')+(isRelated?' related':''),
      transform:'translate('+(kind==='star'?x+' '+y:px+' '+py)+')','data-key':kind+'-'+item.id},records);
@@ -552,7 +550,7 @@ function draw(){
  }
  if(trace?.kind==='chat'&&trace.ids.length){
   const searchLayer=svgNode('g',{class:'brain-memory-layer','pointer-events':'none','aria-hidden':'true'},g);
-  const readings:Array<{path:SVGPathElement;start:number;duration:number}>=[];
+  const readings:BeamRoute[]=[];
   const waves:ReturnType<typeof makeWave>[]=[];
   trace.ids.forEach((id,i)=>{
    const pos=positions.get(id);if(!pos)return;
@@ -561,11 +559,46 @@ function draw(){
    const start=traceStarted+470+i*83;
    const path=svgNode('path',{d,class:'brain-memory-link','data-memory-id':id},searchLayer);
    if(performance.now()-start<1240&&!motionOff.matches){
-    readings.push({path,start,duration:450});
+    readings.push({path,start,duration:510,size:.78});
     waves.push(makeWave(searchLayer,x,y,start+400,5,21,790));
    }
   });
   animateMapLayer(searchLayer,readings,waves,motionOff);
+ }
+ const actionLayer=svgNode('g',{class:'brain-action-layer','pointer-events':'none','aria-hidden':'true'},g);
+ const actionBeams:BeamRoute[]=[], actionWaves:ReturnType<typeof makeWave>[]=[];
+ const action=trace?.kind==='change'?trace:null;
+ const displayAction=action&&(action.action==='save'||(action.action==='import'&&action.ids.length));
+ const stem=(x:number,y:number)=>'M'+x*.42+' '+y*.42+' Q'+(x*.69+y*.17)+' '+(y*.72-x*.17)+' '+x+' '+y;
+ if(displayAction){
+  const imported=action.action==='import', name=imported?'ФАЙЛЫ':'ЗАПИСЬ';
+  const x=imported?-238:238,y=182, sign=imported?-1:1;
+  const color=imported?'mint':'violet';
+  const d='M'+x+' '+y+' C'+(159*sign)+' 135 '+(82*sign)+' 141 '+(41*sign)+' 49';
+  const path=svgNode('path',{d,class:'brain-action-path '+color,'data-action-route':action.action},actionLayer);
+  const dock=svgNode('g',{class:'brain-action-dock '+color,transform:'translate('+x+' '+y+')'},actionLayer);
+  svgNode('circle',{r:9,class:'brain-port-ring'},dock);
+  svgNode('circle',{r:2.7,class:'brain-port-dot'},dock);
+  svgNode('text',{x:0,y:24,class:'brain-port','text-anchor':'middle'},dock).textContent=name;
+  if(animateTrace)actionBeams.push({path,start:traceStarted,duration:580});
+  action.ids.slice(0,8).forEach((id,i)=>{
+   const position=positions.get(id);if(!position)return;
+   const [x,y]=position;
+   const path=svgNode('path',{d:stem(x,y),class:'brain-action-path '+color,'data-action-record':id},actionLayer);
+   const start=traceStarted+445+i*79;
+   if(animateTrace){actionBeams.push({path,start,duration:500,size:.77});actionWaves.push(makeWave(actionLayer,x,y,start+445,5,21))}
+  });
+ }
+ if(openedTrace&&focused?.id===openedTrace.id){
+  const position=positions.get(openedTrace.id);
+  if(position){
+   const [x,y]=position;
+   const path=svgNode('path',{d:stem(x,y),class:'brain-action-path violet','data-action-route':'open'},actionLayer);
+   if(!motionOff.matches&&performance.now()-openedTrace.time<1400){
+    actionBeams.push({path,start:openedTrace.time,duration:520,size:.91});
+    actionWaves.push(makeWave(actionLayer,x,y,openedTrace.time+465,5,20));
+   }
+  }
  }
  // Confirmed inter-record links use arrows, independent of temporary search routes.
  if(focused||newEdges.length){
@@ -592,14 +625,18 @@ function draw(){
    const line=svgNode('path',{d:'M'+(start[0]+ux*len)+' '+(start[1]+uy*len)+' Q'+cx+' '+cy+' '+(end[0]-ux*len)+' '+(end[1]-uy*len),
     class:'atlas-relation'+(edge.target_id===focused?.id?' is-incoming':'')+(isNew?' trace-new':''),
     'marker-end':isNew?'url(#traceArrow)':'url(#relationArrow)'},edgeLayer);
-   if(isNew&&animateTrace){
-    const pulse=svgNode('circle',{r:2.6,class:'trace-particle',visibility:'hidden'},edgeLayer);
-    svgNode('animateMotion',{path:line.getAttribute('d')!,dur:'1.2s',repeatCount:1},pulse);
-    svgNode('set',{attributeName:'visibility',to:'visible',dur:'1.2s'},pulse);
+   if(isNew){
+    const path=svgNode('path',{d:line.getAttribute('d')!,class:'brain-action-path mint is-link','data-action-route':'link'},actionLayer);
+    const start=traceStarted+(displayAction?770:0)+Math.max(0,newEdges.indexOf(edge))*100;
+    if(animateTrace){
+     actionBeams.push({path,start,duration:610,size:.85});
+     actionWaves.push(makeWave(actionLayer,end[0],end[1],start+545,5,19));
+    }
    }
    if(both){line.setAttribute('marker-start','url(#relationArrow)');drawn.add(reverse);}
   }
  }
+ animateMapLayer(actionLayer,actionBeams,actionWaves,motionOff);
  // At close zoom, reserve space for each chosen title so labels do not pile up.
  if(labelSpecs.length){
   const labels=svgNode('g',{'pointer-events':'none','aria-hidden':'true'},g);
@@ -717,7 +754,7 @@ form.onsubmit=async e=>{
  try{
   const {trace:delta,...item}=await api<Entry & {trace:Delta}>('/api/entries',Object.fromEntries(new FormData(form)));
   entries.push(item);dialog.close();form.reset();search.value='';groupFilter=null;category.value=item.category;setFocusGroup(delta.added_count?null:item.category);selected=item.id;
-  setTrace({kind:'change',label:'Новая запись',origin:'Ручной ввод · '+item.title,ids:[item.id],delta});
+  setTrace({kind:'change',action:'save',label:'Новая запись',origin:'Ручной ввод · '+item.title,ids:[item.id],delta});
   render();void refreshGraph();notice('Запись сохранена в SQLite');
  }
  catch(err){notice((err as Error).message)}finally{button.disabled=false}
@@ -1005,7 +1042,7 @@ importForm.onsubmit=async e=>{
    '. Не прочитаны (лимит или не UTF‑8): '+unreadable.slice(0,3).join(', ')+(unreadable.length>3?' и ещё '+(unreadable.length-3):''):'');
   try{
    entries=await api<Entry[]>('/api/entries');memoryAvailable=true;search.value='';groupFilter=null;category.value=section;setFocusGroup(counts.trace.added_count?null:section);selected=null;
-   setTrace({kind:'change',label:'Импорт',origin:'Файлы · '+source,ids:counts.changed_ids,delta:counts.trace,summary});
+   setTrace({kind:'change',action:'import',label:'Импорт',origin:'Файлы · '+source,ids:counts.changed_ids,delta:counts.trace,summary});
    render();void refreshGraph();
   }catch{importStatus.textContent+=' · Записи сохранены. Обновите страницу для просмотра.'}
  }catch(err){importStatus.textContent=(err as Error).message}
