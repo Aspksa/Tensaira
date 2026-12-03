@@ -1,5 +1,6 @@
 """Local-only HTTP server and SQLite storage for Tensaira."""
 import argparse
+import getpass
 from contextlib import contextmanager
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -7,10 +8,14 @@ import os
 from pathlib import Path
 import socket
 import sqlite3
+import sys
 import unicodedata
 import urllib.request
 from urllib.parse import urlsplit
+import warnings
 import webbrowser
+
+import cloudru
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("TENSAIRA_DATA", ROOT / "data")).resolve()
@@ -53,6 +58,12 @@ def init():
           PRIMARY KEY (source, relative_path)
         );
         """)
+        c.execute("BEGIN IMMEDIATE")
+        columns = {row["name"] for row in c.execute("PRAGMA table_info(messages)")}
+        if "role" not in columns:
+            c.execute("ALTER TABLE messages ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+        if "model" not in columns:
+            c.execute("ALTER TABLE messages ADD COLUMN model TEXT")
         if c.execute("INSERT OR IGNORE INTO settings VALUES ('demo_v1')").rowcount:
             c.executemany("INSERT INTO entries(category,title,body,demo) VALUES(?,?,?,1)", (
                 (group, title, "Демонстрационная запись. Она показывает, как записи этого раздела появляются на орбите.")
@@ -92,6 +103,14 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.trusted_host():
             return self.json(403, {"error": "Доступен только локальный адрес."})
         path = urlsplit(self.path).path
+        if path == "/api/cloud/models":
+            if not cloudru.configured():
+                return self.json(200, {"configured": False, "models": []})
+            try:
+                models = cloudru.models()
+                return self.json(200, {"configured": True, "models": models})
+            except cloudru.CloudError as exc:
+                return self.json(200, {"configured": True, "models": [], "error": str(exc)})
         if path == "/api/status":
             return self.json(200, {"app": "tensaira", "data": str(DATA)})
         if path == "/api/entries":
@@ -117,7 +136,7 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.trusted_host() or origin not in (None, f"http://127.0.0.1:{self.server.server_port}"):
             return self.json(403, {"error": "Доступен только локальный адрес."})
         path = urlsplit(self.path).path
-        if path not in ("/api/entries", "/api/messages", "/api/import"):
+        if path not in ("/api/entries", "/api/messages", "/api/import", "/api/cloud/chat"):
             return self.json(404, {"error": "Маршрут не найден."})
         if self.headers.get_content_type() != "application/json":
             return self.json(415, {"error": "Ожидается JSON."})
@@ -131,6 +150,11 @@ class Handler(SimpleHTTPRequestHandler):
             value = json.loads(self.rfile.read(n))
             if not isinstance(value, dict):
                 raise ValueError()
+            if path == "/api/cloud/chat":
+                body = clean(value.get("body"), 4000)
+                body.encode("utf-8")
+                model = clean(value.get("model"), 160)
+                return self.cloud_chat(model, body, value.get("allow_paid"))
             if path == "/api/import":
                 try:
                     source, category, files = parse_import(value)
@@ -153,6 +177,73 @@ class Handler(SimpleHTTPRequestHandler):
                 row_id = c.execute("INSERT INTO messages(body) VALUES(?)", (body,)).lastrowid
                 row = dict(c.execute("SELECT * FROM messages WHERE id=?", (row_id,)).fetchone())
         return self.json(201, row)
+
+    def cloud_chat(self, model, body, allow_paid):
+        if allow_paid is not True:
+            return self.json(400, {"error": "Для генерации подтвердите отправку в Cloud.ru."})
+        if not cloudru.configured():
+            return self.json(503, {"error": "Ключ Cloud.ru не настроен."})
+        try:
+            if model not in cloudru.models():
+                return self.json(400, {"error": "Выберите доступную текстовую модель Cloud.ru."})
+        except cloudru.CloudError as exc:
+            return self.json(502, {"error": str(exc)})
+        with db() as c:
+            previous = c.execute(
+                "SELECT role, body FROM messages WHERE model=? ORDER BY id DESC LIMIT 6", (model,)
+            ).fetchall()
+            user_id = c.execute("INSERT INTO messages(body,role,model) VALUES(?, 'user', ?)", (body, model)).lastrowid
+            sent = dict(c.execute("SELECT * FROM messages WHERE id=?", (user_id,)).fetchone())
+        # Keep the recent cloud dialogue bounded; local-only notes and documents are excluded.
+        remaining, history = 8000, []
+        for row in previous:
+            if not remaining:
+                break
+            snippet = row["body"][:min(2500, remaining)]
+            history.append({"role": row["role"], "content": snippet})
+            remaining -= len(snippet)
+        history.reverse()
+        while history and history[0]["role"] == "assistant":
+            history.pop(0)
+        history.append({"role": "user", "content": body})
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+        def emit(event, **details):
+            self.wfile.write(json.dumps({"type": event, **details}, ensure_ascii=False).encode("utf-8") + b"\n")
+            self.wfile.flush()
+
+        parts, length = [], 0
+        upstream = cloudru.stream(model, history)
+        try:
+            emit("saved", message=sent)
+            for part in upstream:
+                length += len(part)
+                if length > 64_000:
+                    raise cloudru.CloudError("Ответ превысил локальный лимит.")
+                parts.append(part)
+                emit("delta", text=part)
+            answer = "".join(parts)
+            if not answer.strip():
+                raise cloudru.CloudError("Cloud.ru не вернул текст ответа.")
+            with db() as c:
+                mid = c.execute("INSERT INTO messages(body,role,model) VALUES(?, 'assistant', ?)", (answer, model)).lastrowid
+                row = dict(c.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone())
+            emit("done", message=row)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except cloudru.CloudError as exc:
+            try:
+                emit("error", error=str(exc))
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        finally:
+            upstream.close()
+
 
 def parse_import(value):
     """Validate user-selected text data, never resolve the supplied paths on disk."""
@@ -244,11 +335,27 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--open", action="store_true")
+    parser.add_argument("--cloud", action="store_true", help="enter Cloud.ru key for this session")
     args = parser.parse_args()
     if not (1024 <= args.port <= 65516):
         parser.error("port must be 1024–65516")
     if not (DIST / "index.html").is_file():
         parser.exit(1, "Frontend missing. Run npm ci and npm run build first.\n")
+    if args.cloud and not cloudru.configured():
+        if any(own_instance(port) for port in range(args.port, args.port + 20)):
+            parser.exit(1, "Close the existing Tensaira window before starting a Cloud.ru session.\n")
+        if not sys.stdin.isatty():
+            parser.exit(1, "Cloud.ru key input requires an interactive console or CLOUDRU_API_KEY.\n")
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                key = getpass.getpass("Cloud.ru API key (this session only, Enter to skip): ").strip()
+        except getpass.GetPassWarning:
+            parser.exit(1, "Hidden input unavailable. Use CLOUDRU_API_KEY instead.\n")
+        except (EOFError, KeyboardInterrupt):
+            return
+        if key:
+            os.environ["CLOUDRU_API_KEY"] = key
     init()
     for port in range(args.port, args.port + 20):
         url = f"http://127.0.0.1:{port}"

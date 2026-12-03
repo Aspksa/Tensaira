@@ -57,3 +57,24 @@
 #importStatus{color:#edc688;overflow-wrap:anywhere;min-height:1.55em}
 .detail>p:not(.import-source){max-height:36vh;overflow:auto}
 @media(max-width:480px){.pickers{grid-template-columns:1fr}.filters .demo-toggle{min-height:22px}}
+
+.cloud-model{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px;margin:12px 0 0;color:var(--muted);font-size:.84rem}
+.cloud-model select{min-width:0;text-overflow:ellipsis}
+.assistant-bubble{align-self:flex-start;border-radius:12px 12px 12px 3px;background:#172032;min-width:0}
+.assistant-bubble p{margin:4px 0 0;color:var(--ink);white-space:pre-wrap}
+.assistant-bubble small{display:block;color:#89cfc4;font-size:.7rem;overflow-wrap:anywhere}
+.cloud-trace{display:flex;align-items:center;gap:7px;min-height:31px;margin-top:8px;color:var(--muted);font:500 .69rem ui-monospace,monospace;flex-wrap:wrap}
+.cloud-node{padding:3px 6px;border:1px solid #47424c;border-radius:6px;white-space:nowrap}
+.cloud-wire{width:12px;height:1px;background:#55535d}
+#cloudState{margin-left:3px}
+.cloud-trace[data-phase=connecting] .cloud-node:first-child,
+.cloud-trace[data-phase=streaming] .cloud-node,
+.cloud-trace[data-phase=done] .cloud-node{border-color:#61bbaf;color:#7fe3d2}
+.cloud-trace[data-phase=streaming] .cloud-wire,.cloud-trace[data-phase=done] .cloud-wire{background:#61bbaf}
+.cloud-trace[data-phase=error] #cloudState{color:#f4a8a4}
+.map[data-cloud-phase=connecting] .core-aura,.map[data-cloud-phase=streaming] .core-aura,
+.map[data-cloud-phase=done] .core-aura{stroke:#7fe3d2;stroke-width:2}
+.map[data-cloud-phase=streaming] .core-aura{animation-duration:1s}
+.map[data-cloud-phase=error] .core-aura{stroke:#ed9b96}
+@media(min-width:821px) and (max-width:1100px){#chat{flex-wrap:wrap}}
+@media(max-width:375px){#chat{flex-wrap:wrap}}

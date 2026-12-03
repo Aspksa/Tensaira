@@ -5,7 +5,10 @@ const groups = [
  ['Идеи','#9084ed'],['Задачи','#9ebbe3'],['Истории','#e5a0ad'],['Связи','#66d6ba'],
 ] as const;
 type Entry = {id:number;category:string;title:string;body:string;demo:boolean;import_source?:string|null;import_path?:string|null};
-type Message = {id:number;body:string;created_at:string};
+type Message = {id:number;body:string;created_at:string;role?:'user'|'assistant';model?:string|null};
+type Catalog = {configured:boolean;models:string[];error?:string};
+type CloudEvent = {type:'saved'|'done';message:Message}|{type:'delta';text:string}|{type:'error';error:string};
+type CloudPhase = 'offline'|'ready'|'connecting'|'streaming'|'done'|'error'|'stopped';
 function el<T extends HTMLElement>(id:string) {return document.getElementById(id) as T}
 const svg = document.querySelector<SVGSVGElement>('#map')!, search=el<HTMLInputElement>('query'), category=el<HTMLSelectElement>('category');
 const dialog=el<HTMLDialogElement>('dialog'), form=el<HTMLFormElement>('entry');
@@ -18,6 +21,11 @@ let panX=0,panY=0, fullMap=false;
 let camera:SVGGElement|undefined;
 const LABEL_ZOOM=1.55, MAX_ZOOM=2.35;
 const mapPane=el('mapPane'), expand=el<HTMLButtonElement>('expandMap');
+const chatForm=el<HTMLFormElement>('chat'), chatField=el<HTMLTextAreaElement>('message');
+const chatSubmit=el<HTMLButtonElement>('chatSubmit'), modelSelect=el<HTMLSelectElement>('modelSelect');
+const chatNote=el('chatNote');
+let cloudController:AbortController|null=null, localSending=false, initialHistoryReady=false;
+let catalogStatus='Проверяю доступные модели Cloud.ru…';
 const motionOff=window.matchMedia('(prefers-reduced-motion: reduce)');
 let drag:{id:number;x:number;y:number;ox:number;oy:number;scale:number}|null=null;
 function notice(message:string){el('notice').textContent=message;window.clearTimeout(noticeTimer);noticeTimer=window.setTimeout(()=>el('notice').textContent='',4700)}
@@ -284,7 +292,12 @@ document.addEventListener('keydown',e=>{
 function renderChat(){
  const box=el('messages');box.replaceChildren();
  if(!messages.length)html('p','Сохранённые мысли появятся здесь.',box).className='empty';
- messages.forEach(m=>{const n=html('p',m.body,box);n.className='bubble'});box.scrollTop=box.scrollHeight;
+ messages.forEach(m=>{
+  if(m.role==='assistant'){
+   const reply=html('div','',box);reply.className='bubble assistant-bubble';
+   html('small',m.model||'Тэнсайра',reply);html('p',m.body,reply);
+  }else html('p',m.body,box).className='bubble';
+ });box.scrollTop=box.scrollHeight;
 }
 category.add(new Option('Все разделы',''));for(const [name,color] of groups){
  category.add(new Option(name,name));el<HTMLSelectElement>('entryCategory').add(new Option(name,name));el<HTMLSelectElement>('importCategory').add(new Option(name,name));
@@ -300,10 +313,98 @@ form.onsubmit=async e=>{
  try{const item=await api<Entry>('/api/entries',Object.fromEntries(new FormData(form)));entries.push(item);dialog.close();form.reset();search.value='';category.value=item.category;setFocusGroup(item.category);selected=item.id;render();notice('Запись сохранена в SQLite')}
  catch(err){notice((err as Error).message)}finally{button.disabled=false}
 };
-el<HTMLFormElement>('chat').onsubmit=async e=>{
- e.preventDefault();const field=el<HTMLTextAreaElement>('message'), body=field.value.trim(), button=el('chat').querySelector<HTMLButtonElement>('button')!;if(!body)return;button.disabled=true;
- try{messages.push(await api<Message>('/api/messages',{body}));if(field.value.trim()===body)field.value='';renderChat()}
- catch(err){notice((err as Error).message)}finally{button.disabled=false}
+function setCloudPhase(phase:CloudPhase,message?:string){
+ const states:Record<CloudPhase,string>={
+  offline:'Локальный режим',ready:'Модель выбрана',connecting:'Запрос отправляется',
+  streaming:'Ответ поступает',done:'Ответ сохранён',error:'Ошибка Cloud.ru',stopped:'Чтение остановлено',
+ };
+ mapPane.dataset.cloudPhase=phase;el('cloudTrace').dataset.phase=phase;
+ el('cloudState').textContent=message||states[phase];
+}
+function updateChatControls(){
+ const busy=!!cloudController||localSending;
+ chatSubmit.textContent=cloudController?'Стоп':modelSelect.value?'Отправить в Cloud.ru':'Сохранить';
+ chatSubmit.disabled=localSending||!initialHistoryReady;
+ chatField.readOnly=busy;
+ chatField.placeholder=modelSelect.value?'Написать Тэнсайре…':'Записать мысль…';
+ modelSelect.disabled=busy;
+ chatNote.textContent=modelSelect.value
+  ?'Отправка запускает платную генерацию (до 1 200 выходных токенов). В Cloud.ru уходят сообщение и недавний диалог с этой моделью. Документы и локальные заметки не отправляются.'
+  :catalogStatus;
+}
+modelSelect.onchange=()=>{
+ setCloudPhase(modelSelect.value?'ready':'offline');updateChatControls();
+};
+api<Catalog>('/api/cloud/models').then(state=>{
+ state.models.forEach(model=>modelSelect.add(new Option(model,model)));
+ catalogStatus=state.error||(!state.configured?'Локальные заметки. Для чата нужен ключ Cloud.ru.':
+  state.models.length?'Cloud.ru: выберите модель для диалога.':'Для этого ключа нет доступных моделей из списка Tensaira.');
+ updateChatControls();
+}).catch(()=>{catalogStatus='Не удалось загрузить список моделей. Локальные заметки доступны.';updateChatControls()});
+function rememberMessage(message:Message){
+ if(!messages.some(row=>row.id===message.id))messages.push(message);
+}
+async function cloudReply(body:string,model:string){
+ const controller=new AbortController();
+ cloudController=controller;updateChatControls();setCloudPhase('connecting');
+ const box=el('messages');
+ let preview:HTMLParagraphElement|undefined;
+ let completed=false;
+ try{
+  const response=await fetch('/api/cloud/chat',{method:'POST',signal:controller.signal,
+   headers:{'Content-Type':'application/json'},body:JSON.stringify({body,model,allow_paid:true})});
+  if(!response.ok||!response.body){
+   const details=await response.json().catch(()=>({}));
+   throw Error(details.error||'Запрос Cloud.ru не принят.');
+  }
+  const reader=response.body.getReader(), decoder=new TextDecoder();
+  let buffer='';
+  const receive=(line:string)=>{
+   if(!line.trim())return;
+   const event=JSON.parse(line) as CloudEvent;
+   if(event.type==='saved'){rememberMessage(event.message);chatField.value='';renderChat()}
+   else if(event.type==='delta'){
+    if(!preview){
+     setCloudPhase('streaming');
+     const draft=html('div','',box);draft.className='bubble assistant-bubble';
+     html('small',model,draft);preview=html('p','',draft);
+    }
+    preview.append(document.createTextNode(event.text));box.scrollTop=box.scrollHeight;
+   }else if(event.type==='done'){
+    rememberMessage(event.message);renderChat();completed=true;setCloudPhase('done');
+   }else if(event.type==='error')throw Error(event.error);
+  };
+  try{
+   while(true){
+    const value=await reader.read();
+    buffer+=decoder.decode(value.value,{stream:!value.done});
+    const lines=buffer.split('\n');buffer=lines.pop()||'';
+    lines.forEach(receive);
+    if(value.done){receive(buffer);break}
+   }
+   if(!completed)throw Error('Соединение прервалось до конца ответа.');
+  }finally{await reader.cancel().catch(()=>{})}
+ }catch(err){
+  if(controller.signal.aborted){
+   setCloudPhase('stopped');notice('Чтение остановлено. Уже использованные токены могут быть оплачены.');
+  }else{
+   setCloudPhase('error');notice((err as Error).message);
+  }
+  if(preview)html('small','Неполный ответ · не сохранён',preview.parentElement!);
+ }finally{
+  cloudController=null;updateChatControls();
+ }
+}
+chatForm.onsubmit=async e=>{
+ e.preventDefault();
+ if(cloudController){cloudController.abort();return}
+ if(localSending||!initialHistoryReady)return;
+ const body=chatField.value.trim();
+ if(!body)return;
+ if(modelSelect.value){await cloudReply(body,modelSelect.value);return}
+ localSending=true;updateChatControls();
+ try{rememberMessage(await api<Message>('/api/messages',{body}));chatField.value='';renderChat()}
+ catch(err){notice((err as Error).message)}finally{localSending=false;updateChatControls()}
 };
 const importForm=el<HTMLFormElement>('importForm'), importFields=el<HTMLFieldSetElement>('importFields');
 const importFolder=el<HTMLInputElement>('importFolder'), importFiles=el<HTMLInputElement>('importFiles');
@@ -376,5 +477,8 @@ importForm.onsubmit=async e=>{
  }catch(err){importStatus.textContent=(err as Error).message}
  finally{importing=false;importFields.disabled=false;importSubmit.disabled=false;importClose.disabled=false}
 };
-render();renderChat();
-Promise.all([api<Entry[]>('/api/entries'),api<Message[]>('/api/messages')]).then(([a,b])=>{entries=a;messages=b;render();renderChat()}).catch(e=>{notice(e.message);el('counts').textContent='База недоступна'});
+render();renderChat();updateChatControls();
+api<Entry[]>('/api/entries').then(rows=>{entries=rows;render()}).catch(e=>{notice(e.message);el('counts').textContent='База недоступна'});
+api<Message[]>('/api/messages').then(rows=>{
+ messages=rows;renderChat();initialHistoryReady=true;updateChatControls();
+}).catch(e=>notice(e.message));

@@ -11,7 +11,11 @@ if errorlevel 1 goto fail
 call npm run build
 if errorlevel 1 goto fail
 :launch
-py -3.13 server.py --open
+if /I "%~1"=="--cloud" (
+  py -3.13 server.py --open --cloud
+) else (
+  py -3.13 server.py --open
+)
 if errorlevel 1 goto fail
 popd
 exit /b 0
