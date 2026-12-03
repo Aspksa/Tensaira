@@ -181,14 +181,36 @@
 .memory-tracing .core-aura{transform-origin:0 0;stroke:#ffcf7e}
 .trace-particle{fill:#fff1cf;pointer-events:none}
 .atlas-relation.trace-new{stroke:#ffcf7e;stroke-dasharray:none;opacity:1}
-.trace-search-route{fill:none;stroke:#ffcf7e;stroke-width:1;stroke-dasharray:3 7;opacity:0;animation:memory-scan 1.4s ease-out;pointer-events:none}
 @keyframes memory-beacon{0%,100%{opacity:1;transform:scale(1)}45%{opacity:.55;transform:scale(1.38)}}
-@keyframes memory-scan{0%,100%{opacity:0}35%{opacity:.78}}
-@media(prefers-reduced-motion:reduce){.trace-halo.pulse-once,.memory-tracing .core-aura,.trace-search-route{animation:none}}
+@media(prefers-reduced-motion:reduce){.trace-halo.pulse-once,.memory-tracing .core-aura{animation:none}}
 .trace-touched{width:100%;font-size:.75rem;color:var(--muted)}
 .trace-route small{color:var(--muted)}
 /* Chat enters the map on the right, Cloud.ru replies from the left. */
-.brain-route{fill:none;stroke-width:1.55;stroke-dasharray:3 4;opacity:.87;vector-effect:non-scaling-stroke}
-.brain-route.gold{stroke:#ffcf7e}.brain-route.sky{stroke:#82d4ef}
-.brain-signal.gold{fill:#fff0d6}.brain-signal.sky{fill:#c5f3ff}
 .brain-port{font:650 10px ui-monospace,monospace;letter-spacing:1px;fill:#d7c6ab;paint-order:stroke;stroke:#0b0c12;stroke-width:4px}
+
+/* Signal routes: gold = chat / memory, blue = Cloud.ru, mint = saved locally. */
+.brain-status{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;padding:4px 11px 6px;font-size:.74rem;align-items:center;color:#aba6b3}
+.brain-status[hidden]{display:none}
+#brainStatusText{color:#f5d498;font-weight:650;letter-spacing:.025em}
+#brainStatusText::before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;box-shadow:0 0 9px currentColor;margin-right:8px;vertical-align:1px}
+.brain-status:is([data-state=waiting],[data-state=replying]) #brainStatusText{color:#9edff7}
+.brain-status:is([data-state=answered],[data-state=saved-local]) #brainStatusText{color:#a4e7c8}
+.brain-status:is([data-state=error],[data-state=stopped]) #brainStatusText{color:#efb3a5}
+.brain-route-layer,.brain-memory-layer{pointer-events:none}
+.brain-route,.brain-track{fill:none;stroke:var(--wire,#ffcf7e);vector-effect:non-scaling-stroke}
+.brain-route{stroke-width:1.55;stroke-dasharray:none;opacity:.81}
+.brain-track{stroke-width:5.5;stroke-linecap:round;opacity:.108}
+.brain-route.quiet{opacity:.42;stroke-dasharray:3 5}
+.brain-route-layer .sky{--wire:#82d4ef}
+.brain-route-layer .mint{--wire:#a4e7c8}
+.brain-station{stroke:none!important}
+.brain-port-ring{fill:#15151b;stroke:var(--wire,#ffcf7e);stroke-width:1.2}
+.brain-port-dot{fill:var(--wire,#ffcf7e)}
+.brain-port{fill:var(--wire,#ffcf7e);stroke:#0b0c12;stroke-width:4.5px;letter-spacing:1px}
+.brain-memory-link{fill:none;stroke:#eec58a;opacity:.46;stroke-width:1.15;stroke-dasharray:2 3;vector-effect:non-scaling-stroke}
+.brain-packet{fill:#fff6e3;filter:drop-shadow(0 0 4px #ffcf7e)}
+.brain-tail{filter:none;fill:#ffd396}
+.brain-wave{fill:none;stroke:#ffcf7e;stroke-width:1.2;vector-effect:non-scaling-stroke}
+.brain-packet.sky{fill:#d9f6ff;filter:drop-shadow(0 0 4px #82d4ef)}
+.brain-packet.mint{fill:#daffea;filter:drop-shadow(0 0 4px #a4e7c8)}
+.brain-packet.brain-tail{filter:none}

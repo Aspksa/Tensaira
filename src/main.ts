@@ -1,4 +1,5 @@
 import './style.css';
+import {animateMapLayer,makeWave} from './map-motion';
 import {matchChatMemory,type MemoryHit} from './memory-match';
 import {byCategory,buckets,densityLayout,sourceBucket,type Entry,type Edge,type Unresolved,type Graph} from './atlas-data';
 const groups = [
@@ -27,7 +28,8 @@ const edgesById=new Map<number,Edge[]>(),issuesById=new Map<number,Unresolved[]>
 type Delta={added:Edge[];removed:Edge[];added_count:number;removed_count:number};
 type ChatTracePhase='saving'|'saved-local'|'checking'|'waiting'|'replying'|'answered'|'stopped'|'error';
 type ChatTrace={kind:'chat';ids:number[];hits:MemoryHit[];count:number;model:string;phase:ChatTracePhase;
- available:boolean;historyCount:number|null;error?:string;received?:boolean};
+ available:boolean;historyCount:number|null;error?:string;received?:boolean;
+ events:Partial<Record<ChatTracePhase,number>>};
 type Trace=ChatTrace|
  {kind:'change';label:string;origin:string;ids:number[];delta:Delta;summary?:string};
 let trace:Trace|null=null,traceStarted=0, memoryReady=false, memoryAvailable=false;
@@ -265,13 +267,13 @@ function chatDestination(t:ChatTrace):string{
 function beginChatTrace(body:string,model:string):ChatTrace{
  const {hits,count}=matchChatMemory(body,entries);
  const current:ChatTrace={kind:'chat',ids:hits.map(x=>x.id),hits,count,model,available:memoryAvailable,
-  phase:model?'checking':'saving',historyCount:null};
+  phase:model?'checking':'saving',historyCount:null,events:{}};
  selected=null;setFocusGroup(null);
  setTrace(current);render();
  return current;
 }
 function chatProgress(current:ChatTrace,phase:ChatTracePhase,error?:string){
- current.phase=phase;current.error=error;
+ current.phase=phase;current.error=error;current.events[phase]??=performance.now();
  if(phase==='replying'||phase==='answered')current.received=true;
  if(trace!==current)return;
  const target=el('traceDestination');
@@ -281,28 +283,61 @@ function chatProgress(current:ChatTrace,phase:ChatTracePhase,error?:string){
  el('traceStatus').textContent=chatDestination(current);
  paintChatRoutes();
 }
+const phaseCaption:Record<ChatTracePhase,string>={
+ saving:'Сохранение на ПК','saved-local':'Сохранено на ПК',checking:'Подготовка запроса',
+ waiting:'Ожидание модели',replying:'Ответ возвращается',answered:'Ответ сохранён',
+ stopped:'Остановлено',error:'Сбой',
+};
 function paintChatRoutes(){
  if(!chatRoutes)return;
- chatRoutes.replaceChildren();
- if(trace?.kind!=='chat')return;
- const t=trace;
- const route=(path:string,color:'gold'|'sky',moving:boolean)=>{
-  svgNode('path',{d:path,class:'brain-route '+color,'marker-end':'url(#brain-'+color+')'},chatRoutes);
-  if(!moving||motionOff.matches)return;
-  const dot=svgNode('circle',{r:3,class:'brain-signal '+color,visibility:'hidden'},chatRoutes);
-  svgNode('animateMotion',{path,dur:'.82s',repeatCount:1},dot);
-  svgNode('set',{attributeName:'visibility',to:'visible',dur:'.82s'},dot);
+ const layer=chatRoutes, status=el('brainStatus');
+ layer.replaceChildren();
+ const t=trace?.kind==='chat'?trace:null;
+ status.hidden=!t;
+ if(!t){delete mapPane.dataset.brainState;return}
+ mapPane.dataset.brainState=t.phase;status.dataset.state=t.phase;
+ el('brainStatusText').textContent=phaseCaption[t.phase];
+ el('brainMatchCount').textContent=t.available?'Память · '+t.count+' совп.':'Память недоступна';
+ const frozen=t.phase==='error'||t.phase==='stopped';
+ const paths:Array<{path:SVGPathElement;start:number;duration:number}>=[];
+ const waves:ReturnType<typeof makeWave>[]=[];
+ const route=(name:string,d:string,color:string,start:number,duration:number,quiet=false)=>{
+  const attrs={d,class:'brain-route '+color+(quiet?' quiet':''),'data-route':name};
+  svgNode('path',{d,class:'brain-track '+color},layer);
+  const path=svgNode('path',{...attrs,'marker-end':'url(#brain-'+color+')'},layer);
+  if(!frozen)paths.push({path,start,duration});
  };
- const fresh=performance.now()-traceStarted<2200;
- const reply=t.phase==='replying'||t.phase==='answered';
- const active=t.phase==='checking'||t.phase==='waiting'||reply;
- if(!reply)route('M311 -47 Q213 -66 66 -19','gold',fresh&&t.phase!=='waiting');
- if(t.model&&active){
-  route(reply?'M-303 -46 Q-199 -69 -66 -19':'M-66 -19 Q-199 -69 -303 -46','sky',t.phase!=='answered');
-  svgNode('text',{x:-308,y:-60,class:'brain-port','text-anchor':'middle'},chatRoutes).textContent='CLOUD.RU';
+ const port=(x:number,y:number,name:string,color:string)=>{
+  const g=svgNode('g',{class:'brain-station '+color,transform:'translate('+x+' '+y+')'},layer);
+  svgNode('circle',{r:9,class:'brain-port-ring'},g);
+  svgNode('circle',{r:2.9,class:'brain-port-dot'},g);
+  svgNode('text',{x:0,y:-16,class:'brain-port','text-anchor':'middle'},g).textContent=name;
+ };
+ const replyAt=t.events.replying??t.events.answered;
+ const sentAt=t.events.waiting;
+ const persisted=t.events['saved-local']??t.events.answered;
+ // Offset the return wire so its arrow never covers the original request.
+ route('chat-in','M308 -78 C226 -86 137 -84 63 -27','gold',traceStarted,610,replyAt!==undefined||frozen);
+ port(310,-78,'ЧАТ','gold');
+ if(t.model){
+  port(-310,-78,'CLOUD.RU','sky');
+  if(sentAt!==undefined)
+   route('model-out','M-63 -27 C-137 -83 -226 -84 -300 -79','sky',sentAt,650,replyAt!==undefined||frozen);
+  if(replyAt!==undefined){
+   route('model-reply','M-302 -71 C-223 -30 -134 24 -61 14','sky',replyAt,560,frozen);
+   route('chat-reply','M61 14 C134 24 223 -30 301 -71','gold',replyAt+420,550,frozen);
+  }
  }
- if(reply)route('M66 -19 Q213 -66 311 -47','gold',t.phase==='replying');
- svgNode('text',{x:313,y:-60,class:'brain-port','text-anchor':'middle'},chatRoutes).textContent='ЧАТ';
+ if(persisted!==undefined){
+  route('sqlite','M0 64 C-16 94 -16 143 0 174','mint',
+   replyAt===undefined?Math.max(persisted,traceStarted+530):Math.max(persisted,replyAt+850),520);
+  port(0,188,'НА ПК','mint');
+ }
+ if(!motionOff.matches&&!frozen){
+  waves.push(makeWave(layer,0,0,traceStarted+440,56,112,920));
+  if(replyAt!==undefined)waves.push(makeWave(layer,0,0,replyAt+430,50,100,800));
+ }
+ animateMapLayer(layer,paths,waves,motionOff);
 }
 function setFocusGroup(name:string|null){
  focusGroup=name;zoom=name?1.42:1;panX=0;panY=0;
@@ -366,7 +401,7 @@ function draw(){
  const newEdges=trace?.kind==='change'?trace.delta.added.slice(0,8):[];
  for(const edge of newEdges){traced.add(edge.source_id);traced.add(edge.target_id)}
  const priority=new Set<number>([...traced,...(focused?[focused.id,...neighbors.slice(0,28).map(x=>x.item.id)]:[])]);
- const animateTrace=performance.now()-traceStarted<2200&&!motionOff.matches;
+ const animateTrace=trace?.kind==='change'&&performance.now()-traceStarted<2200&&!motionOff.matches;
  mapPane.classList.toggle('memory-tracing',!!trace&&animateTrace&&(trace.kind==='chat'||trace.ids.length>0));
  const nodeRows=new Map(list.map(row=>[row.id,row]));
  if(focused)nodeRows.set(focused.id,focused);
@@ -382,7 +417,7 @@ function draw(){
   svgNode('path',{d:'M0 0L8 4L0 8Z',fill:'#93e8d0'},arrow);
   const goldArrow=svgNode('marker',{id:'traceArrow',viewBox:'0 0 8 8',refX:6,refY:4,markerWidth:6,markerHeight:6,orient:'auto'},defs);
   svgNode('path',{d:'M0 0L8 4L0 8Z',fill:'#ffcf7e'},goldArrow);
-  for(const [name,fill] of [['gold','#ffcf7e'],['sky','#82d4ef']]){
+  for(const [name,fill] of [['gold','#ffcf7e'],['sky','#82d4ef'],['mint','#a4e7c8']]){
    const port=svgNode('marker',{id:'brain-'+name,viewBox:'0 0 8 8',refX:6,refY:4,markerWidth:6,markerHeight:6,orient:'auto'},defs);
    svgNode('path',{d:'M0 0L8 4L0 8Z',fill},port);
   }
@@ -515,12 +550,22 @@ function draw(){
    focus(name);svg.querySelector<SVGElement>('[data-sector="'+name+'"]')?.focus({preventScroll:true});
   });
  }
- if(trace?.kind==='chat'&&animateTrace){
-  for(const id of trace.ids){
-   const pos=positions.get(id);if(!pos)continue;
+ if(trace?.kind==='chat'&&trace.ids.length){
+  const searchLayer=svgNode('g',{class:'brain-memory-layer','pointer-events':'none','aria-hidden':'true'},g);
+  const readings:Array<{path:SVGPathElement;start:number;duration:number}>=[];
+  const waves:ReturnType<typeof makeWave>[]=[];
+  trace.ids.forEach((id,i)=>{
+   const pos=positions.get(id);if(!pos)return;
    const [x,y]=pos;
-   svgNode('path',{d:'M'+x*.32+' '+y*.32+' Q'+(x*.66-y*.15)+' '+(y*.66+x*.15)+' '+x+' '+y,class:'trace-search-route'},edgeLayer);
-  }
+   const d='M'+x*.43+' '+y*.43+' Q'+(x*.72-y*.11)+' '+(y*.72+x*.11)+' '+x+' '+y;
+   const start=traceStarted+470+i*83;
+   const path=svgNode('path',{d,class:'brain-memory-link','data-memory-id':id},searchLayer);
+   if(performance.now()-start<1240&&!motionOff.matches){
+    readings.push({path,start,duration:450});
+    waves.push(makeWave(searchLayer,x,y,start+400,5,21,790));
+   }
+  });
+  animateMapLayer(searchLayer,readings,waves,motionOff);
  }
  // Confirmed inter-record links use arrows, independent of temporary search routes.
  if(focused||newEdges.length){
