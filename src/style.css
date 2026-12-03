@@ -330,3 +330,52 @@ p.conversation-empty{display:flex;align-items:center;min-height:0;margin:0;flex:
  .chat-user{width:91%}
 }
 @media(prefers-reduced-motion:reduce){.chat-answer.is-writing .message-text::after{animation:none}}
+
+/* Deep-sky graph and the directory are a single view, rather than a second ring diagram. */
+.map#mapPane{display:grid;grid-template-columns:clamp(124px,18%,172px) minmax(0,1fr);background:#090a0f;border-radius:8px;isolation:isolate}
+.atlas-scene{position:relative;min-width:0;min-height:0;overflow:hidden;background:radial-gradient(ellipse at 38% 30%,#1a13201f,transparent 60%),#090a0f}
+.atlas-directory{min-width:0;max-height:100%;overflow:auto;align-self:start;padding:12px 5px 12px 8px;scrollbar-color:#51423d transparent}
+.directory-heading{font:650 .61rem ui-monospace,monospace;letter-spacing:.13em;color:#a89c95;padding:2px 6px 9px}
+.atlas-directory button{display:flex;width:100%;min-width:0;align-items:center;justify-content:space-between;text-align:left;gap:4px;
+ background:transparent;border:0;border-radius:3px;padding:6px;color:#c9bec2;line-height:1.24;font-size:.73rem}
+.atlas-directory button:hover,.atlas-directory button[aria-pressed=true]{color:#fff3dd;background:#e6c6a013}
+.atlas-directory button[aria-pressed=true]{box-shadow:inset 2px 0 var(--constellation,#e3b978)}
+.atlas-directory .directory-all{color:#e2c29c;margin-bottom:7px}
+.directory-group>span{display:flex;align-items:center;min-width:0;gap:6px}
+.directory-group>span::before{content:'';flex:none;width:5px;height:5px;border-radius:50%;background:var(--constellation);box-shadow:0 0 7px var(--constellation)}
+.directory-group>small{font:600 .64rem ui-monospace,monospace;color:#a79caa}
+.directory-sample{padding-left:12px}
+.directory-sample button{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;font-size:.66rem;color:#ae9eab}
+.atlas-directory p{font-size:.68rem;padding:0 6px}
+.cosmic-dust{fill:none;stroke:#9c8583;stroke-width:.7;opacity:.38}
+.deep-star{fill:#fff0d5;opacity:.38}
+.constellation-trunk{fill:none;stroke-width:1;opacity:.27;vector-effect:non-scaling-stroke}
+.constellation-trunk.is-dim{opacity:.07}
+.constellation.is-dim{opacity:.28}
+.constellation-nebula{opacity:.78}
+.constellation.is-active .constellation-nebula{opacity:1}
+.constellation-wire{fill:none;stroke:var(--sector);stroke-width:.72;opacity:.27;vector-effect:non-scaling-stroke}
+.constellation-wire:is(.is-hot,.is-hover){opacity:.82}
+.constellation-known-wire{stroke:#f3dec7;stroke-width:.62;opacity:.31;vector-effect:non-scaling-stroke}
+.constellation-star .star-fill{fill:var(--sector);stroke:none;filter:drop-shadow(0 0 4px var(--sector))}
+.constellation-star .star-heart{fill:#fff4db;pointer-events:none}
+.constellation-star .trace-halo{stroke:var(--sector);stroke-width:1}
+.constellation-anchor{cursor:pointer}
+.constellation-anchor .anchor-orbit{fill:#0c0b10;stroke:var(--sector);stroke-width:.8;stroke-dasharray:1.5 2}
+.constellation-anchor .anchor-star{fill:var(--sector);filter:drop-shadow(0 0 5px var(--sector))}
+.constellation-anchor:hover .anchor-orbit,.constellation-anchor:focus .anchor-orbit,.constellation.is-active .anchor-orbit{stroke-width:1.7;stroke-dasharray:none}
+.constellation-caption{fill:var(--sector);font:700 12.5px ui-monospace,monospace;letter-spacing:.18px;paint-order:stroke;stroke:#0a0a11;stroke-width:4px;stroke-linejoin:round}
+.constellation-core-light{fill:#fff8dc;filter:drop-shadow(0 0 8px #f4d294) drop-shadow(0 0 16px #f4d293a8)}
+.constellation-more .cluster-disc{fill:#100e15;stroke-opacity:.73}
+.constellation-more .cluster-count{font-size:7.5px}
+.atlas-expanded #mapPane{grid-template-columns:clamp(148px,16%,232px) minmax(0,1fr)}
+.atlas-expanded .atlas-scene{height:100%}
+@media(min-width:821px){body:not(.atlas-expanded) #mapPane .atlas-directory{max-height:clamp(310px,calc(100dvh - 355px),610px)}}
+@media(max-width:620px){
+ .map#mapPane,.atlas-expanded #mapPane{display:flex;flex-direction:column}
+ .atlas-directory{align-self:stretch;display:flex;gap:4px;overflow:auto;max-height:48px;padding:4px 5px;flex-shrink:0}
+ .atlas-directory button{width:auto;flex:none;white-space:nowrap}
+ .atlas-directory .directory-all{margin:0}
+ .directory-heading,.directory-sample{display:none}
+ .atlas-expanded .atlas-scene{flex:1}
+}
