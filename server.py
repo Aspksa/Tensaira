@@ -54,6 +54,13 @@ def init():
           id INTEGER PRIMARY KEY, body TEXT NOT NULL,
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS message_matches (
+          message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+          entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+          ordinal INTEGER NOT NULL,
+          PRIMARY KEY (message_id, entry_id)
+        );
+        CREATE INDEX IF NOT EXISTS message_matches_by_entry ON message_matches(entry_id);
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS preferences (name TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS document_imports (
@@ -74,6 +81,38 @@ def init():
                 for group in GROUPS for title in (f"{group}: первая звезда", f"{group}: заметка", f"{group}: наблюдение")
             ))
         wiki_graph.rebuild(c)
+
+def memory_ids(value):
+    if not isinstance(value, list) or len(value) > 8:
+        raise ValueError()
+    if any(type(i) is not int or not 1 <= i < (1 << 63) for i in value):
+        raise ValueError()
+    return list(dict.fromkeys(value))
+
+
+def save_matches(c, msg_id, ids):
+    c.executemany("""
+        INSERT INTO message_matches(message_id,entry_id,ordinal)
+        SELECT ?, id, ? FROM entries WHERE id=? AND demo=0
+    """, [(msg_id, ordinal, entry_id) for ordinal, entry_id in enumerate(ids)])
+
+
+def messages_with_matches(c, msg_id=None):
+    rows = ([dict(row) for row in c.execute("SELECT * FROM messages ORDER BY id")] if msg_id is None else
+            [dict(c.execute("SELECT * FROM messages WHERE id=?", (msg_id,)).fetchone())])
+    if not rows:
+        return rows
+    by_id = {row["id"]: row for row in rows}
+    for ref in c.execute("""
+        SELECT m.message_id, e.id, e.title, e.category, d.source AS import_source, d.relative_path AS import_path
+        FROM message_matches m JOIN entries e ON e.id=m.entry_id
+        LEFT JOIN document_imports d ON d.entry_id=e.id
+    """ + (" WHERE m.message_id=?" if msg_id is not None else "") +
+                         " ORDER BY m.message_id,m.ordinal", (msg_id,) if msg_id is not None else ()):
+        ref = dict(ref)
+        by_id[ref.pop("message_id")].setdefault("memory_matches", []).append(ref)
+    return rows
+
 
 def default_model():
     with db() as c:
@@ -157,7 +196,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.json(200, rows)
         if path == "/api/messages":
             with db() as c:
-                return self.json(200, [dict(row) for row in c.execute("SELECT * FROM messages ORDER BY id")])
+                c.execute("BEGIN")
+                return self.json(200, messages_with_matches(c))
         if path.startswith("/api/"):
             return self.json(404, {"error": "Маршрут не найден."})
         if path in ("/", "/index.html"):
@@ -200,7 +240,7 @@ class Handler(SimpleHTTPRequestHandler):
                 body = clean(value.get("body"), 4000)
                 body.encode("utf-8")
                 model = clean(value.get("model"), 160)
-                return self.cloud_chat(model, body, value.get("allow_paid"))
+                return self.cloud_chat(model, body, value.get("allow_paid"), memory_ids(value.get("memory_ids", [])))
             if path == "/api/graph/choose":
                 source, target = value.get("source_id"), value.get("target_id")
                 title = clean(value.get("title"), 4000)
@@ -222,6 +262,8 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.json(400, {"error": str(err) or "Некорректные данные импорта."})
                 return self.json(200, save_import(source, category, files))
             body = clean(value.get("body"), 4000)
+            if path == "/api/messages":
+                matches = memory_ids(value.get("memory_ids", []))
             if path == "/api/entries":
                 title, category = clean(value.get("title"), 100), value.get("category")
                 if category not in GROUPS:
@@ -238,7 +280,8 @@ class Handler(SimpleHTTPRequestHandler):
                        "trace": trace}
             else:
                 row_id = c.execute("INSERT INTO messages(body) VALUES(?)", (body,)).lastrowid
-                row = dict(c.execute("SELECT * FROM messages WHERE id=?", (row_id,)).fetchone())
+                save_matches(c, row_id, matches)
+                row = messages_with_matches(c, row_id)[0]
         return self.json(201, row)
 
     def update_cloud_settings(self, data):
@@ -266,7 +309,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.json(500, {"error": "Не удалось записать или удалить защищённый ключ на этом компьютере."})
         return self.json(200, cloud_state())
 
-    def cloud_chat(self, model, body, allow_paid):
+    def cloud_chat(self, model, body, allow_paid, local_matches):
         if allow_paid is not True:
             return self.json(400, {"error": "Для генерации подтвердите отправку в Cloud.ru."})
         if not cloudru.configured():
@@ -320,7 +363,9 @@ class Handler(SimpleHTTPRequestHandler):
                 raise cloudru.CloudError("Cloud.ru не вернул текст ответа.")
             with db() as c:
                 mid = c.execute("INSERT INTO messages(body,role,model) VALUES(?, 'assistant', ?)", (answer, model)).lastrowid
-                row = dict(c.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone())
+                # Atlas annotations stay in local SQLite; only dialogue was sent upstream.
+                save_matches(c, mid, local_matches)
+                row = messages_with_matches(c, mid)[0]
             emit("done", message=row)
         except (BrokenPipeError, ConnectionResetError):
             pass

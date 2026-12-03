@@ -17,6 +17,8 @@ def fake_open(path, payload=None):
         raise AssertionError("Unexpected upstream call")
     assert payload["stream"] is True and payload["max_tokens"] == 1200
     assert "private local only" not in repr(payload)
+    assert "memory_ids" not in payload and "memory_matches" not in payload
+    assert all(set(message) == {"role", "content"} for message in payload["messages"])
 
     class FakeResponse(io.BytesIO):
         def readline(self, size=-1):

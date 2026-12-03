@@ -1,23 +1,21 @@
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0a0b10"><title>Tensaira · Созвездие памяти</title></head>
 <body><header class="top"><div class="brand"><div class="mark">✦</div><div>TENSAIRA<small>СОЗВЕЗДИЕ ПАМЯТИ</small></div></div><div class="top-actions"><button id="openCloudSettings" type="button" aria-haspopup="dialog">Настройки</button></div></header>
-<main><section class="atlas"><div class="eyebrow">01 / АТЛАС</div><div class="intro"><div><h1>Карта памяти</h1><p>Приближайте карту, чтобы раскрыть записи. Выбирайте звезду, чтобы увидеть её связи.</p></div><div class="atlas-actions"><button id="expandMap" type="button" aria-pressed="false">На весь экран</button><button id="importOpen" type="button">Импорт</button><button id="new" class="primary" type="button">+ Запись</button></div></div>
+<main><section class="atlas"><div class="eyebrow">01 / АТЛАС</div><div class="intro"><div><h1>Карта памяти</h1><p>Выберите звезду, чтобы открыть запись и её связи.</p></div><div class="atlas-actions"><button id="expandMap" type="button" aria-pressed="false">На весь экран</button><button id="importOpen" type="button">Импорт</button><button id="new" class="primary" type="button">+ Запись</button></div></div>
 <div class="filters"><label><span class="sr">Фильтр записей</span><input id="query" type="search" placeholder="Фильтр записей"></label><label><span class="sr">Раздел памяти</span><select id="category"></select></label><label class="demo-toggle"><input id="hideDemo" type="checkbox"> Скрыть примеры</label></div>
 <div class="map" id="mapPane"><svg id="map" viewBox="0 0 760 680" aria-label="Интерактивная круговая карта памяти"></svg><div class="zoom" aria-label="Масштаб карты"><button id="out" type="button" aria-label="Уменьшить">−</button><button id="reset" type="button" aria-label="Общий вид">◎</button><button id="in" type="button" aria-label="Приблизить">+</button></div><section id="mapDetail" class="map-detail" aria-label="Запись на карте" hidden></section><div class="maphint"><span id="counts">Загрузка…</span><span id="mode"></span></div></div>
-<div class="brain-status" id="brainStatus" hidden aria-hidden="true">
-<span id="brainStatusText"></span><span id="brainMatchCount"></span></div>
 <details id="memoryTrace" class="memory-trace" hidden>
-<summary id="traceSummary">След работы</summary>
+<summary id="traceSummary" class="brain-status"><span id="brainStatusText">Работа карты</span><span id="brainMatchCount"></span></summary>
 <div id="traceBody" class="trace-body"></div></details><div id="traceStatus" class="sr" role="status"></div>
 <span id="cloudState" class="sr" role="status">Локальный режим</span>
-<div class="legend" id="legend"></div></section>
+<div class="legend" id="legend"></div>
+<div class="detail" id="detail" aria-live="polite" hidden></div></section>
 <aside class="workspace" aria-label="Чат Тэнсайры">
-<header class="conversation-head"><span class="conversation-star" aria-hidden="true">✦</span><div><h2>Тэнсайра</h2><p id="chatMode">Локальные заметки</p></div></header>
-<div class="detail" id="detail" aria-live="polite" hidden></div>
-<div id="messages" class="messages" aria-label="История диалога"></div>
+<header class="conversation-head"><div class="conversation-kicker">ДИАЛОГ</div><h2>Тэнсайра</h2><p id="chatMode">Локальные заметки</p></header>
+<div id="messages" class="messages" aria-label="История диалога" tabindex="0"></div>
 <form id="chat"><label class="sr" for="message">Текст сообщения</label><textarea id="message" rows="2" maxlength="4000" placeholder="Напишите мысль…"></textarea>
 <div class="composer-actions"><span id="chatNote" class="chat-note">Локально</span><button id="chatSubmit" type="submit" aria-describedby="chatNote" class="primary">Сохранить</button></div></form>
-<details id="cloudPolicy" class="chat-policy" hidden><summary>Что отправляется в Cloud.ru</summary><p>Только сообщение и недавний диалог с этой моделью. Документы и локальные заметки не отправляются. Внешние модели могут обрабатывать запросы вне инфраструктуры Cloud.ru.</p></details></aside></main>
+</aside></main>
 <dialog id="dialog"><form id="entry"><h2>Новая запись</h2><label>Название<input name="title" required maxlength="100"></label><label>Раздел<select name="category" id="entryCategory"></select></label><label>Содержание<textarea name="body" required rows="5" maxlength="4000" aria-describedby="wikiHint"></textarea></label><p id="wikiHint" class="relations-note">Напишите [[Название записи]], чтобы связать их автоматически.</p><div class="actions"><button id="closeDialog" type="button">Отмена</button><button class="primary" type="submit">Добавить</button></div></form></dialog><dialog id="importDialog" aria-labelledby="importTitle"><form id="importForm">
 <h2 id="importTitle">Импорт документов</h2>
 <p>Выберите папку или отдельные TXT и Markdown. Файлы останутся на этом компьютере.</p>
@@ -46,6 +44,7 @@
 <details id="otherModels" class="other-models" hidden><summary id="otherModelsTitle">Другие позиции каталога</summary><p>Служебные модели и модели, для которых чат не подтверждён.</p><ul id="otherModelsList"></ul></details>
 <div class="actions"><button id="saveDefaultModel" type="submit" disabled>Сохранить модель</button></div>
 </form>
+<details id="cloudPolicy" class="chat-policy"><summary>Что отправляется в Cloud.ru</summary><p>Только сообщение и недавний диалог с этой моделью. Совпадения из карты памяти, документы и локальные заметки не отправляются. Внешние модели могут обрабатывать запросы вне инфраструктуры Cloud.ru.</p></details>
 <p id="settingsResult" role="status" aria-live="polite"></p>
 </dialog><div class="notice" id="notice" role="status"></div>
 <script type="module" src="/src/main.ts"></script></body></html>

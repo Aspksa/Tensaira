@@ -65,6 +65,37 @@ class Flow(unittest.TestCase):
                 self.assertEqual(len(request(url + "/api/entries")[1]), 37)
                 self.assertEqual(request(url + "/api/messages")[1][0]["body"], "Привет")
 
+    def test_memory_matches_are_local_persistent_and_only_bound_to_the_corresponding_message(self):
+        with tempfile.TemporaryDirectory() as data:
+            with run_server(data, fake_cloud=True) as url:
+                _, created = request(url + "/api/entries", {
+                    "title": "Смета", "body": "private local only", "category": "Документы",
+                })
+                entry_id = created["id"]
+                _, msg = request(url + "/api/messages", {"body": "Проверка локального чата",
+                                                          "memory_ids": [entry_id, 1, entry_id]})
+                self.assertEqual([it["id"] for it in msg["memory_matches"]], [entry_id])
+                self.assertNotIn("body", msg["memory_matches"][0])
+                with self.assertRaises(HTTPError) as err:
+                    request(url + "/api/messages", {"body": "Некорректный запрос", "memory_ids": [True]})
+                self.assertEqual(err.exception.code, 400)
+                model = request(url + "/api/cloud/models")[1]["models"][0]
+                req = Request(url + "/api/cloud/chat", json.dumps({
+                    "body": "Ответ на запрос", "model": model, "allow_paid": True,
+                    "memory_ids": [entry_id],
+                }).encode(), {"Content-Type": "application/json"})
+                with urlopen(req, timeout=5) as res:
+                    events = [json.loads(line) for line in res]
+                self.assertNotIn("memory_matches", events[0]["message"])
+                self.assertEqual(events[-1]["message"]["memory_matches"][0]["id"], entry_id)
+                self.assertNotIn("private local only", repr(events))
+            with run_server(data) as url:
+                _, rows = request(url + "/api/messages")
+                self.assertEqual(len(rows), 3)
+                self.assertEqual(rows[0]["memory_matches"][0]["title"], "Смета")
+                self.assertNotIn("memory_matches", rows[1])
+                self.assertEqual(rows[2]["memory_matches"][0]["id"], entry_id)
+
     def test_import_add_update_and_persistence(self):
         with tempfile.TemporaryDirectory() as data:
             first = {"source": "Роман", "category": "Документы",

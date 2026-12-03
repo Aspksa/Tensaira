@@ -7,7 +7,8 @@ const groups = [
  ['Личность','#63dccc'],['Документы','#8cc3e9'],['Проекты','#e9b377'],['Решения','#91cfaf'],
  ['Идеи','#9084ed'],['Задачи','#9ebbe3'],['Истории','#e5a0ad'],['Связи','#66d6ba'],
 ] as const;
-type Message = {id:number;body:string;created_at:string;role?:'user'|'assistant';model?:string|null};
+type MemoryMatch=Pick<Entry,'id'|'title'|'category'|'import_source'|'import_path'>;
+type Message = {id:number;body:string;created_at:string;role?:'user'|'assistant';model?:string|null;memory_matches?:MemoryMatch[]};
 type CloudSettings = {configured:boolean;storage:'windows'|'session';key_source:'windows'|'env'|'session'|'none';key_warning?:string|null;saved_model:string};
 type CatalogModel = {id:string;kind:string};
 type Catalog = CloudSettings & {models:string[];other_models?:CatalogModel[];total_models?:number;error?:string};
@@ -188,9 +189,13 @@ function setTrace(next:Trace|null){
  trace=next;traceStarted=performance.now();openedTrace=null;
  const details=el<HTMLDetailsElement>('memoryTrace');
  const summary=next?.kind==='chat'?'След работы · сообщение из чата':next?'След работы · '+next.label:'След работы';
- el('traceSummary').textContent=summary;
+ if(next?.kind==='change'){
+  el('brainStatusText').textContent=next.label;
+  el('brainMatchCount').textContent='Связи: +'+next.delta.added_count+' / −'+next.delta.removed_count;
+  el('traceSummary').dataset.state='record';
+ }
  el('traceStatus').textContent=next?summary:'';
- details.hidden=!next;details.open=!!next;
+ details.hidden=!next;details.open=false;
 }
 function renderTrace(rows:Entry[]){
  const panel=el('traceBody');panel.replaceChildren();
@@ -291,14 +296,13 @@ const phaseCaption:Record<ChatTracePhase,string>={
 };
 function paintChatRoutes(){
  if(!chatRoutes)return;
- const layer=chatRoutes, status=el('brainStatus');
+ const layer=chatRoutes, status=el('traceSummary');
  layer.replaceChildren();
  const t=trace?.kind==='chat'?trace:null;
- status.hidden=!t;
  if(!t){delete mapPane.dataset.brainState;return}
  mapPane.dataset.brainState=t.phase;status.dataset.state=t.phase;
  el('brainStatusText').textContent=phaseCaption[t.phase];
- el('brainMatchCount').textContent=t.available?'Память · '+t.count+' совп.':'Память недоступна';
+ el('brainMatchCount').textContent=t.available?'Найдено: '+t.count:'Память недоступна';
  const frozen=t.phase==='error'||t.phase==='stopped';
  const paths:BeamRoute[]=[];
  const waves:ReturnType<typeof makeWave>[]=[];
@@ -724,20 +728,47 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();setFullMap(false);expand.focus({preventScroll:true});
  }
 });
-function renderChat(){
- const box=el('messages');box.replaceChildren();
- if(!messages.length){
-  const blank=html('div','',box);blank.className='conversation-empty';
-  html('span','✦',blank).setAttribute('aria-hidden','true');
-  html('p',activeModel?'С чего начнём?':'Запишите первую мысль.',blank);
+function addChatParagraph(box:HTMLElement,assistant:boolean,model?:string|null){
+ const message=html('article','',box);message.className='chat-entry '+(assistant?'chat-answer':'chat-user');
+ const label=html('small',assistant?'Тэнсайра':'Вы',message);
+ if(model)label.title=model;
+ const text=html('p','',message);text.className='message-text';
+ return {message,text};
+}
+function showChatMatches(m:Message,parent:HTMLElement){
+ if(!m.memory_matches?.length)return;
+ const list=html('details','',parent);list.className='chat-matches';
+ html('summary','Совпадения в памяти · '+m.memory_matches.length,list);
+ html('p',m.role==='assistant'?'Найдено по вашему сообщению. Эти записи не передавались модели.':'Найдено в локальной памяти.',list);
+ const items=html('ul','',list);
+ for(const item of m.memory_matches){
+  const row=html('li','',items);
+  const control=html('button',item.title,row);control.type='button';
+  html('small',item.import_path?(item.import_source||'Файл')+' / '+item.import_path:item.category+' · локальная запись',row);
+  control.onclick=()=>{
+   selectRecord(item.id);
+   const detail=el('detail'),heading=detail.querySelector('h3');
+   if(heading&&!detail.hidden){heading.tabIndex=-1;heading.focus();}
+  };
  }
+}
+function renderChat(){
+ const box=el('messages');
+ const oldTop=box.scrollTop,follow=!box.childElementCount||box.scrollHeight-box.scrollTop-box.clientHeight<45;
+ const opened=new Set(Array.from(box.querySelectorAll('article:has(details[open])')).map(row=>row.id));
+ box.replaceChildren();
+ if(!messages.length)html('p',activeModel?'С чего начнём?':'Запишите первую мысль.',box).className='conversation-empty';
  messages.forEach(m=>{
-  if(m.role==='assistant'){
-   const reply=html('div','',box);reply.className='bubble assistant-bubble';
-   const label=html('small','Тэнсайра',reply);label.title=m.model||'';
-   html('p',m.body,reply);
-  }else html('p',m.body,box).className='bubble';
- });box.scrollTop=box.scrollHeight;
+  const {message,text}=addChatParagraph(box,m.role==='assistant',m.model);
+  message.id='message-'+m.id;text.textContent=m.body;
+  showChatMatches(m,message);
+  if(opened.has(message.id))message.querySelector('details')?.setAttribute('open','');
+ });
+ box.scrollTop=follow?box.scrollHeight:oldTop;
+}
+function followChat(force=false){
+ const box=el('messages');
+ if(force||box.scrollHeight-box.scrollTop-box.clientHeight<60)box.scrollTop=box.scrollHeight;
 }
 category.add(new Option('Все разделы',''));for(const [name,color] of groups){
  category.add(new Option(name,name));el<HTMLSelectElement>('entryCategory').add(new Option(name,name));el<HTMLSelectElement>('importCategory').add(new Option(name,name));
@@ -780,7 +811,6 @@ function updateChatControls(){
  openSettings.disabled=busy;
  const mode=el('chatMode');mode.textContent=activeModel?shortModel(activeModel):'Локальные заметки';
  mode.title=activeModel;
- el('cloudPolicy').hidden=!activeModel;
  chatNote.textContent=activeModel?'Cloud.ru · платный запрос · до 1 200 токенов':'Только на этом ПК';
 }
 function settingsControls(){
@@ -914,7 +944,7 @@ async function cloudReply(body:string,model:string,current:ChatTrace){
  let completed=false;
  try{
   const response=await fetch('/api/cloud/chat',{method:'POST',signal:controller.signal,
-   headers:{'Content-Type':'application/json'},body:JSON.stringify({body,model,allow_paid:true})});
+   headers:{'Content-Type':'application/json'},body:JSON.stringify({body,model,allow_paid:true,memory_ids:current.ids})});
   if(!response.ok||!response.body){
    const details=await response.json().catch(()=>({}));
    throw Error(details.error||'Запрос Cloud.ru не принят.');
@@ -925,16 +955,17 @@ async function cloudReply(body:string,model:string,current:ChatTrace){
    if(!line.trim())return;
    const event=JSON.parse(line) as CloudEvent;
    if(event.type==='saved'){
-    rememberMessage(event.message);chatField.value='';renderChat();
+    rememberMessage(event.message);chatField.value='';renderChat();followChat(true);
     current.historyCount=event.history_count;chatProgress(current,'waiting');
    }
    else if(event.type==='delta'){
     if(!preview){
      setCloudPhase('streaming');chatProgress(current,'replying');
-     const draft=html('div','',box);draft.className='bubble assistant-bubble';
-     html('small','Тэнсайра',draft).title=model;preview=html('p','',draft);
+     preview=addChatParagraph(box,true,model).text;
     }
-    preview.append(document.createTextNode(event.text));box.scrollTop=box.scrollHeight;
+    const wasFollowing=box.scrollHeight-box.scrollTop-box.clientHeight<60;
+    preview.append(document.createTextNode(event.text));
+    if(wasFollowing)followChat(true);
    }else if(event.type==='done'){
     rememberMessage(event.message);renderChat();completed=true;setCloudPhase('done');chatProgress(current,'answered');
    }else if(event.type==='error')throw Error(event.error);
@@ -970,7 +1001,7 @@ chatForm.onsubmit=async e=>{
  if(model){await cloudReply(body,model,current);return}
  localSending=true;updateChatControls();
  try{
-  rememberMessage(await api<Message>('/api/messages',{body}));chatField.value='';renderChat();chatProgress(current,'saved-local');
+  rememberMessage(await api<Message>('/api/messages',{body,memory_ids:current.ids}));chatField.value='';renderChat();followChat(true);chatProgress(current,'saved-local');
  }catch(err){
   chatProgress(current,'error',(err as Error).message);notice((err as Error).message);
  }finally{localSending=false;updateChatControls()}
